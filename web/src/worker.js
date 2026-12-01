@@ -982,52 +982,32 @@ async function runAnalyze(payload, reqId) {
   const t0 = performance.now();
   const params = { ...DEFAULT_PARAMS, ...userParams };
 
-  // Check if tree is provided or embedded in FASTA; if not, engage compiled veg/tn93 WASM!
-  let useTn93 = !treeText || !treeText.trim();
-  let treeObj = null;
-  if (!useTn93) {
-    try {
-      treeObj = extractTree(treeText);
-    } catch {
-      useTn93 = true;
-    }
-  } else {
-    try {
-      const embedded = extractTree(alignmentText);
-      if (embedded) {
-        treeObj = embedded;
-        useTn93 = false;
-      }
-    } catch {
-      useTn93 = true;
-    }
-  }
+  // Always instantiate and pass the compiled veg/tn93 WASM engine (cached after first ~30 ms load),
+  // because topology-only trees without branch lengths (e.g. camelid.nwk, HIV1_RT.nwk) are discovered
+  // inside loadAlignmentAndTree() and automatically fall back to TN93 distances.
+  const tn = await getTn93(reqId);
+  const tn93Options = { pairwiseDistances: tn.pairwiseDistances };
+  const hasExplicitTree = Boolean(treeText && treeText.trim());
 
-  let tn93Options = undefined;
-  let tn93Release = null;
-  if (useTn93) {
-    const tn = await getTn93(reqId);
-    tn93Options = { pairwiseDistances: tn.pairwiseDistances };
-    tn93Release = tn.release;
-  }
-
-  postProgress(reqId, 'parse', 0, 1, `Tokenizing codon alignment & computing ${useTn93 ? 'TN93 WASM' : 'patristic'} MDS geometry...`);
-  const loaded = loadAlignmentAndTree(alignmentText, useTn93 ? null : treeText, {
-    useTn93,
+  postProgress(reqId, 'parse', 0, 1, 'Tokenizing codon alignment & computing phylogenetic MDS geometry...');
+  const loaded = loadAlignmentAndTree(alignmentText, hasExplicitTree ? treeText : null, {
+    useTn93: false,
     tn93Options,
     maxSpecies: Math.min(512, Math.max(4, Number(maxSpecies) || 256)),
     pruneDuplicates: true
   });
 
-  // Extract parsed tree for PhyloWAS permulations if available
-  if (!treeObj && !useTn93 && treeText) {
-    try { treeObj = extractTree(treeText); } catch { treeObj = null; }
-  }
+  const treeObj = loaded.tree || null;
+  const actuallyUsedTn93 = Boolean(loaded.notices?.treeFree);
+  const tn93Reason = loaded.notices?.treeFree?.reason || null;
+  const tn93Release = actuallyUsedTn93
+    ? `${tn.release}${tn93Reason === 'no_branch_lengths' ? ' (topology-only tree)' : ''}`
+    : null;
 
   // Preflight diagnostics (best-effort)
   let diagList = [];
   try {
-    const dRes = diagnose(alignmentText, useTn93 ? null : treeText, { useTn93, tn93Options });
+    const dRes = diagnose(alignmentText, hasExplicitTree ? treeText : null, { useTn93: false, tn93Options });
     if (Array.isArray(dRes?.warnings)) diagList = dRes.warnings;
     else if (Array.isArray(dRes)) diagList = dRes;
   } catch {
@@ -1118,11 +1098,11 @@ async function runAnalyze(payload, reqId) {
   state = {
     packId,
     alignmentName,
-    treeName: useTn93 ? null : treeName,
+    treeName: actuallyUsedTn93 ? null : treeName,
     modelVariant,
     modelSha256: backbone.sha256,
     modelVerified: backbone.verified,
-    tn93Used: useTn93,
+    tn93Used: actuallyUsedTn93,
     tn93Release,
     alignmentText,
     treeText,

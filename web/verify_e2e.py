@@ -199,6 +199,27 @@ def main():
             assert "fg /" in rho_banner.lower(), f"Expected PhyloWAS fg/bg counts, got: {rho_banner}"
             page.screenshot(path=str(SHOT_DIR / "06_workbench_phylowas_rho.png"), full_page=False)
 
+            # 7b. Verify topology-only tree packs (Camelid VHH + HIV-1 RT -> automatic veg/tn93 WASM!)
+            print("[7b] Switching pack to Camelid VHH (topology-only tree -> veg/tn93 WASM)...")
+            page.select_option("#pack-select", "camelid")
+            wait_for_inference_done(page, timeout_ms=120000)
+            cam_tel = page.locator("#telemetry-readout").inner_text()
+            print("    Camelid Telemetry:", cam_tel)
+            assert "tn93" in cam_tel.lower(), f"Expected tn93 WASM for Camelid, got: {cam_tel}"
+
+            print("[7c] Switching pack to HIV-1 RT (viral.onnx + topology-only tree -> veg/tn93 WASM)...")
+            page.select_option("#pack-select", "hiv1_rt")
+            wait_for_inference_done(page, timeout_ms=120000)
+            hiv_tel = page.locator("#telemetry-readout").inner_text()
+            print("    HIV-1 RT Telemetry:", hiv_tel)
+            assert "viral.onnx" in hiv_tel and "tn93" in hiv_tel.lower(), f"Expected viral+tn93 for HIV-1 RT, got: {hiv_tel}"
+
+            print("[7d] Switching pack to Mammalian Smc6...")
+            page.select_option("#pack-select", "smc6")
+            wait_for_inference_done(page, timeout_ms=120000)
+            smc_tel = page.locator("#telemetry-readout").inner_text()
+            print("    Smc6 Telemetry:", smc_tel)
+
             # 8. Tree-free upload via modal -> verifies compiled veg/tn93 WASM end-to-end!
             print("[8] Testing tree-free FASTA upload (veg/tn93 compiled WASM)...")
             bat_fasta = (DOCS_DIR / "examples" / "bat_oas1.fasta").read_text()
