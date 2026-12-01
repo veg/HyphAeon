@@ -285,11 +285,11 @@
 
         <div class="url-fetch-box">
           <div class="url-fetch-head">
-            <span>Fetch from Remote URL (GitHub · Gist · Zenodo · Dropbox links auto-resolved)</span>
+            <span>Fetch from Remote HTTPS URL (GitHub · Gist · GitLab · Zenodo · HuggingFace auto-resolved)</span>
           </div>
           <div class="field-row">
-            <label for="upload-fasta-url">Alignment URL (FASTA / NEXUS / PHYLIP)</label>
-            <input id="upload-fasta-url" type="url" placeholder="https://raw.githubusercontent.com/veg/HyphAeon/main/examples/Smc6.fasta" />
+            <label for="upload-fasta-url">Alignment URL (FASTA / NEXUS / PHYLIP / .gz)</label>
+            <input id="upload-fasta-url" type="url" placeholder="https://github.com/veg/HyphAeon/raw/main/examples/Smc6.fasta" />
           </div>
           <div class="url-fetch-row">
             <div class="field-row" style="flex: 1;">
@@ -299,9 +299,16 @@
             <button id="btn-fetch-urls" class="btn" type="button" style="align-self: flex-end; height: 31px;">Fetch URL</button>
           </div>
           <label class="url-proxy-opt">
-            <input id="upload-use-proxy" type="checkbox" />
-            <span>Allow third-party CORS proxy fallback if direct fetch is blocked <em>(public URLs only)</em></span>
+            <input id="upload-use-relay" type="checkbox" />
+            <span>Allow opt-in CORS relay fallback (<code>relay.slkp.info</code>) if direct fetch is blocked — <em>public URLs only</em></span>
           </label>
+          <details class="relay-override">
+            <summary>Custom CORS relay override</summary>
+            <div class="field-row" style="margin-top: 6px;">
+              <label for="upload-relay-url">Relay URL template (<code>{url}</code> placeholder or prefix)</label>
+              <input id="upload-relay-url" type="url" placeholder="https://relay.slkp.info/?url={url}" />
+            </div>
+          </details>
           <div id="upload-url-status" class="url-status hidden" role="status" aria-live="polite"></div>
           <div id="upload-cors-helper" class="cors-helper hidden"></div>
         </div>

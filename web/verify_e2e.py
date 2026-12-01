@@ -74,7 +74,10 @@ def main():
             page.on(
                 "console",
                 lambda msg: errors.append(f"CONSOLE {msg.type}: {msg.text}")
-                if msg.type == "error" and "ERR_FAILED" not in msg.text
+                if msg.type == "error"
+                and "ERR_FAILED" not in msg.text
+                and "Access-Control-Allow-Origin" not in msg.text
+                and "CORS policy" not in msg.text
                 else None,
             )
             page.on("pageerror", lambda err: errors.append(f"PAGEERROR: {err}"))
@@ -279,41 +282,72 @@ def main():
             print("    Tree-Free TN93 Telemetry:", tn_tel)
             assert "tn93" in tn_tel.lower(), f"Expected veg/tn93 WASM in telemetry, got: {tn_tel}"
 
-            # 8b. Remote URL fetch in pop-up dialog (CORS failure recovery helper + real fetch -> Run!)
-            print("[8b] Testing remote URL fetch & CORS recovery helper inside + Load Data dialog...")
+            # 8b. Tier 1: GitHub /raw/ URL auto-rewrites to raw.githubusercontent.com (direct CORS, no relay!)
+            print("[8b] Testing Tier 1 GitHub /raw/ rewrite -> raw.githubusercontent.com (direct CORS)...")
             page.locator("#btn-upload").click()
             page.locator("#upload-fasta").fill("")
             page.locator("#upload-tree").fill("")
-            # Simulate a CORS-blocked URL (aborted via Playwright route) -> verifies both Proxy Retry & curl helper appear
-            blocked_url = "https://cors-blocked.example.invalid/test.fasta"
-            page.route(blocked_url, lambda route: route.abort("failed"))
-            page.locator("#upload-fasta-url").fill(blocked_url)
+            gh_raw_url = "https://github.com/veg/HyphAeon/raw/main/examples/bat_oas1.fasta"
+            page.locator("#upload-fasta-url").fill(gh_raw_url)
             page.locator("#upload-tree-url").fill("")
             page.locator("#btn-fetch-urls").click()
-            page.wait_for_selector("#btn-retry-cors-proxy", timeout=10000)
-            page.wait_for_selector("#btn-copy-curl", timeout=10000)
-            cors_text = page.locator("#upload-cors-helper").inner_text()
-            print("    CORS Helper Rendered:", cors_text.replace("\n", " | "))
-            assert "curl -fsSL" in cors_text and blocked_url in cors_text
-            page.screenshot(path=str(SHOT_DIR / "09_upload_cors_helper.png"), full_page=False)
-            page.unroute(blocked_url)
+            page.wait_for_function(
+                "() => (document.getElementById('upload-url-status')?.textContent || '').includes('Fetched bat_oas1.fasta')",
+                timeout=20000,
+            )
+            gh_status = page.locator("#upload-url-status").inner_text()
+            print("    GitHub /raw/ Status:", gh_status)
+            assert "direct CORS raw endpoint" in gh_status and "relay" not in gh_status.lower(), f"Expected direct rewrite without relay, got: {gh_status}"
 
-            # Now test successful fetch of Alignment URL + Tree URL -> Run ONNX
-            page.locator("#upload-fasta-url").fill(f"http://127.0.0.1:{port}/examples/Smc6.fasta")
-            page.locator("#upload-tree-url").fill(f"http://127.0.0.1:{port}/examples/Smc6.nwk")
+            # 8c. Tier 3: Real second-port non-CORS origin triggers explicit CORS diagnostic card
+            print("[8c] Testing Tier 3 diagnostic card on second-port non-CORS HTTP server...")
+            nocors_httpd, nocors_port = start_server()
+            try:
+                nocors_url = f"http://127.0.0.1:{nocors_port}/examples/Smc6.fasta"
+                page.locator("#upload-fasta-url").fill(nocors_url)
+                page.locator("#upload-tree-url").fill("")
+                page.locator("#btn-fetch-urls").click()
+                page.wait_for_selector("#btn-retry-cors-relay", timeout=10000)
+                page.wait_for_selector("#btn-open-download", timeout=10000)
+                page.wait_for_selector("#btn-copy-curl", timeout=10000)
+                page.wait_for_selector("#btn-focus-paste", timeout=10000)
+                cors_text = page.locator("#upload-cors-helper").inner_text()
+                print("    Tier 3 CORS Diagnostic Card:", cors_text.replace("\n", " | "))
+                assert f"CORS Blocked by http://127.0.0.1:{nocors_port}" in cors_text
+                assert "curl -fsSL" in cors_text and "relay.slkp.info" in cors_text
+                page.screenshot(path=str(SHOT_DIR / "09_upload_cors_helper.png"), full_page=False)
+            finally:
+                nocors_httpd.shutdown()
+
+            # 8d. Tier 2: Live opt-in relay.slkp.info HTTPS fetch + full dataset inference!
+            print("[8d] Testing Tier 2 live opt-in CORS relay (https://relay.slkp.info)...")
+            live_target = "https://raw.githubusercontent.com/veg/HyphAeon/main/examples/Smc6.fasta"
+            # Force direct fetch to fail so browser executes the real live relay.slkp.info path
+            page.route(live_target, lambda route: route.abort("failed"))
+            page.locator("#upload-fasta").fill("")
+            page.locator("#upload-tree").fill("")
+            page.locator("#upload-fasta-url").fill(live_target)
+            page.locator("#upload-tree-url").fill("")
+            # Uncheck opt-in first to confirm direct fetch shows diagnostic card, then click Retry via Opt-In CORS Relay
+            if page.locator("#upload-use-relay").is_checked():
+                page.locator("#upload-use-relay").uncheck()
             page.locator("#btn-fetch-urls").click()
+            page.wait_for_selector("#btn-retry-cors-relay", timeout=10000)
+            page.locator("#btn-retry-cors-relay").click()
             page.wait_for_function(
                 "() => (document.getElementById('upload-url-status')?.textContent || '').includes('Fetched Smc6.fasta')",
-                timeout=15000,
+                timeout=30000,
             )
-            url_status = page.locator("#upload-url-status").inner_text()
-            print("    Remote URL Fetch Status:", url_status)
+            relay_status = page.locator("#upload-url-status").inner_text()
+            print("    Live Relay Status:", relay_status)
+            assert "✓ Fetched Smc6.fasta (65.5 KB)" in relay_status and "relay.slkp.info" in relay_status
+            page.unroute(live_target)
             page.screenshot(path=str(SHOT_DIR / "08_upload_remote_url_modal.png"), full_page=False)
             page.locator("#btn-run-upload").click()
             wait_for_inference_done(page, timeout_ms=90000)
             rem_tel = page.locator("#telemetry-readout").inner_text()
-            print("    Remote URL Inference Telemetry:", rem_tel)
-            assert "1097 codons" in rem_tel, f"Expected Smc6 1097 codons from remote URL fetch, got: {rem_tel}"
+            print("    Live Relayed Inference Telemetry:", rem_tel)
+            assert "1097 codons" in rem_tel, f"Expected Smc6 1097 codons from live relay, got: {rem_tel}"
 
             # 9. Direct URL ?mode=pro load check
             print("[9] Direct ?mode=pro load check...")

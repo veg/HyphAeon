@@ -5,6 +5,17 @@
 
 import { PACKS, SEMANTIC_PRESETS, buildCliCommand } from './packs.js';
 import { renderMultiTrackSvg, renderRowSparkSvg, sectorColor } from './tracks.js';
+import {
+  CorsBlockedError,
+  DEFAULT_CORS_RELAY_URL,
+  fetchRemoteDataset,
+  getRelayOptIn,
+  getRelayTemplate,
+  relayHostLabel,
+  setRelayOptIn,
+  setRelayTemplate,
+  shellSingleQuoteEscape
+} from './remoteFetch.js';
 
 const STORAGE_MODE_KEY = 'hyphaeon_density_mode';
 
@@ -1572,12 +1583,19 @@ function wireEvents() {
     });
   });
 
-  // Upload modal (Local drop/paste OR remote URL fetch + CORS recovery helpers)
-  const PUBLIC_CORS_PROXIES = [
-    { name: 'corsproxy.io', build: (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}` },
-    { name: 'allorigins.win', build: (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}` },
-    { name: 'codetabs.com', build: (u) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}` }
-  ];
+  // Upload modal (Local drop/paste OR 3-tier CORS-resilient remote HTTPS fetch)
+  const relayCheckbox = $('upload-use-relay');
+  const relayInput = $('upload-relay-url');
+  if (relayCheckbox) {
+    relayCheckbox.checked = getRelayOptIn();
+    relayCheckbox.addEventListener('change', () => setRelayOptIn(relayCheckbox.checked));
+  }
+  if (relayInput) {
+    const savedTpl = getRelayTemplate();
+    relayInput.value = savedTpl === DEFAULT_CORS_RELAY_URL ? '' : savedTpl;
+    relayInput.addEventListener('change', () => setRelayTemplate(relayInput.value));
+    relayInput.addEventListener('blur', () => setRelayTemplate(relayInput.value));
+  }
 
   const setUrlStatus = (text, kind = '') => {
     const el = $('upload-url-status');
@@ -1592,166 +1610,116 @@ function wireEvents() {
     el.className = `url-status ${kind}`.trim();
   };
 
-  const setCorsHelper = (blockedUrls = []) => {
+  const setCorsHelper = (corsErr = null) => {
     const el = $('upload-cors-helper');
     if (!el) return;
-    if (!blockedUrls.length) {
+    if (!corsErr) {
       el.classList.add('hidden');
       el.innerHTML = '';
       return;
     }
-    const primaryUrl = blockedUrls[0];
-    const curlCmd = `curl -fsSL "${primaryUrl}" | pbcopy`;
+    const targetUrl = corsErr.canonicalUrl || corsErr.originalUrl;
+    const origin = corsErr.origin || targetUrl;
+    const relayHost = relayHostLabel(getRelayTemplate());
+    const curlCmd = `curl -fsSL ${shellSingleQuoteEscape(targetUrl)} | pbcopy`;
+    const relayFailNote = corsErr.relayAttempted && corsErr.relayError
+      ? `<div class="cors-helper-sub" style="color:var(--fail-ink);">Relay (${esc(relayHost)}) error: ${esc(corsErr.relayError)}</div>`
+      : '';
     el.classList.remove('hidden');
     el.innerHTML = `
-      <div><strong>Direct browser fetch was blocked by remote CORS policy.</strong> Choose how to proceed:</div>
+      <div><strong>CORS Blocked by ${esc(origin)}</strong></div>
+      <div class="cors-helper-sub">
+        The remote HTTPS server did not send <code>Access-Control-Allow-Origin</code> headers, so the browser blocked direct cross-origin reads from this static client-side app.
+      </div>
+      ${relayFailNote}
       <div class="cors-helper-actions">
-        <button id="btn-retry-cors-proxy" class="btn btn-sm btn-primary" type="button">
-          Retry via Public CORS Proxy (public URLs only)
+        <button id="btn-retry-cors-relay" class="btn btn-sm btn-primary" type="button">
+          Retry via Opt-In CORS Relay (${esc(relayHost)})
         </button>
+        <a id="btn-open-download" class="btn btn-sm" href="${esc(targetUrl)}" target="_blank" rel="noopener noreferrer">
+          Open / Download File ↗
+        </a>
         <button id="btn-copy-curl" class="btn btn-sm" type="button" data-curl="${esc(curlCmd)}">
-          Copy curl → clipboard (private / zero proxy)
+          Copy curl | pbcopy
+        </button>
+        <button id="btn-focus-paste" class="btn btn-sm" type="button">
+          Focus Paste Box
         </button>
       </div>
       <div class="cors-curl-code">${esc(curlCmd)}</div>
     `;
   };
 
-  const normalizeRemoteUrl = (raw) => {
-    const trimmed = (raw || '').trim();
-    if (!trimmed) return null;
-    const parsed = new URL(trimmed, window.location.href);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      throw new Error(`Unsupported URL protocol "${parsed.protocol}" (use http:// or https://)`);
+  const syncCustomPackOption = (label) => {
+    const sel = $('pack-select');
+    if (!sel) return;
+    let opt = sel.querySelector('option[value="custom"]');
+    if (!opt) {
+      opt = document.createElement('option');
+      opt.value = 'custom';
+      sel.appendChild(opt);
     }
-    // 1. GitHub blob -> raw.githubusercontent.com (CORS-enabled)
-    if (parsed.hostname === 'github.com') {
-      const m = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
-      if (m) return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}`;
-    }
-    // 2. GitHub Gist -> gist.githubusercontent.com/.../raw (CORS-enabled)
-    if (parsed.hostname === 'gist.github.com') {
-      const parts = parsed.pathname.split('/').filter(Boolean);
-      if (parts.length >= 2 && !parts.includes('raw')) {
-        return `https://gist.githubusercontent.com/${parts[0]}/${parts[1]}/raw`;
-      }
-    }
-    // 3. Dropbox share link -> direct raw download host
-    if (parsed.hostname === 'www.dropbox.com' || parsed.hostname === 'dropbox.com') {
-      parsed.hostname = 'dl.dropboxusercontent.com';
-      parsed.searchParams.delete('dl');
-      parsed.searchParams.set('raw', '1');
-      return parsed.href;
-    }
-    // 4. Zenodo record file -> ensure ?download=1 (CORS-enabled)
-    if (parsed.hostname === 'zenodo.org' && /\/records\/\d+\/files\//.test(parsed.pathname)) {
-      if (!parsed.searchParams.has('download')) parsed.searchParams.set('download', '1');
-      return parsed.href;
-    }
-    // 5. Google Drive file view link -> direct download URL
-    if (parsed.hostname === 'drive.google.com') {
-      const m = parsed.pathname.match(/^\/file\/d\/([^/]+)/);
-      if (m) return `https://drive.google.com/uc?export=download&id=${m[1]}`;
-    }
-    return parsed.href;
+    opt.textContent = `Custom: ${label}`;
+    sel.value = 'custom';
   };
 
-  const basenameFromUrl = (urlStr, fallback) => {
-    try {
-      const u = new URL(urlStr);
-      const seg = u.pathname.split('/').filter(Boolean).pop();
-      return seg ? decodeURIComponent(seg) : fallback;
-    } catch {
-      return fallback;
-    }
-  };
-
-  const fetchTextWithOptionalProxy = async (url, allowProxy) => {
-    try {
-      const res = await fetch(url);
-      if (!res.ok) throw new Error(`HTTP ${res.status} (${res.statusText || 'failed'})`);
-      return { text: await res.text(), via: null };
-    } catch (directErr) {
-      const isCorsOrNet = directErr?.name === 'TypeError';
-      if (!isCorsOrNet || !allowProxy) {
-        const err = directErr instanceof Error ? directErr : new Error(String(directErr));
-        err.isCorsOrNet = isCorsOrNet;
-        err.targetUrl = url;
-        throw err;
-      }
-      // Explicit opt-in public CORS proxy fallback
-      let lastErr = directErr;
-      for (const proxy of PUBLIC_CORS_PROXIES) {
-        try {
-          const res = await fetch(proxy.build(url));
-          if (!res.ok) {
-            lastErr = new Error(`${proxy.name} HTTP ${res.status}`);
-            continue;
-          }
-          const text = await res.text();
-          if (text.trim()) return { text, via: proxy.name };
-        } catch (e) {
-          lastErr = e;
-        }
-      }
-      const err = new Error(`All public CORS proxies failed (${lastErr?.message || 'network error'})`);
-      err.isCorsOrNet = true;
-      err.targetUrl = url;
-      throw err;
-    }
-  };
-
-  const fetchRemoteUrls = async ({ forceProxy = false } = {}) => {
+  const fetchRemoteUrls = async ({ forceRelay = false } = {}) => {
     const rawFastaUrl = $('upload-fasta-url')?.value.trim() || '';
     const rawTreeUrl = $('upload-tree-url')?.value.trim() || '';
     if (!rawFastaUrl && !rawTreeUrl) {
-      setCorsHelper([]);
+      setCorsHelper(null);
       setUrlStatus('Enter an Alignment URL (and optional Tree URL) to fetch.', 'err');
       return false;
     }
-    const allowProxy = forceProxy || Boolean($('upload-use-proxy')?.checked);
+    if (relayInput) setRelayTemplate(relayInput.value);
+    const allowRelay = forceRelay || Boolean(relayCheckbox?.checked);
+    const relayTemplate = getRelayTemplate();
     const btn = $('btn-fetch-urls');
     if (btn) btn.disabled = true;
-    setCorsHelper([]);
-    setUrlStatus(allowProxy ? 'Fetching remote file(s) (with public CORS proxy fallback enabled)...' : 'Fetching remote file(s) directly...');
+    setCorsHelper(null);
+    setUrlStatus(
+      allowRelay
+        ? `Fetching directly first (opt-in fallback: ${relayHostLabel(relayTemplate)})...`
+        : 'Fetching directly from remote HTTPS endpoint...'
+    );
     try {
       const parts = [];
-      const proxiesUsed = new Set();
+      const relaysUsed = new Set();
+      let rewroteAny = false;
       if (rawFastaUrl) {
-        const url = normalizeRemoteUrl(rawFastaUrl);
-        const { text, via } = await fetchTextWithOptionalProxy(url, allowProxy);
-        if (!text.trim()) throw new Error('Fetched alignment file is empty');
-        $('upload-fasta').value = text;
-        const name = basenameFromUrl(url, 'remote.fasta');
-        app.cachedAlignmentName = name;
-        parts.push(`${name} (${(text.length / 1024).toFixed(1)} KB)`);
-        if (via) proxiesUsed.add(via);
+        const res = await fetchRemoteDataset(rawFastaUrl, { allowRelay, relayTemplate });
+        if (!res.text.trim()) throw new Error('Fetched alignment file is empty');
+        $('upload-fasta').value = res.text;
+        app.cachedAlignmentName = res.filename || 'remote.fasta';
+        parts.push(`${app.cachedAlignmentName} (${(res.bytes / 1024).toFixed(1)} KB${res.gunzipped ? ', gunzipped' : ''})`);
+        if (res.viaRelay) relaysUsed.add(res.viaRelay);
+        if (res.rewrittenFrom) rewroteAny = true;
       }
       if (rawTreeUrl) {
-        const url = normalizeRemoteUrl(rawTreeUrl);
-        const { text, via } = await fetchTextWithOptionalProxy(url, allowProxy);
-        $('upload-tree').value = text;
-        const name = basenameFromUrl(url, 'remote.nwk');
-        app.cachedTreeName = name;
-        parts.push(`${name} (${(text.length / 1024).toFixed(1)} KB)`);
-        if (via) proxiesUsed.add(via);
+        const res = await fetchRemoteDataset(rawTreeUrl, { allowRelay, relayTemplate });
+        $('upload-tree').value = res.text;
+        app.cachedTreeName = res.filename || 'remote.nwk';
+        parts.push(`${app.cachedTreeName} (${(res.bytes / 1024).toFixed(1)} KB${res.gunzipped ? ', gunzipped' : ''})`);
+        if (res.viaRelay) relaysUsed.add(res.viaRelay);
+        if (res.rewrittenFrom) rewroteAny = true;
       }
-      const viaNote = proxiesUsed.size > 0 ? ` via ${Array.from(proxiesUsed).join(', ')}` : '';
+      const viaNote = relaysUsed.size > 0
+        ? ` via opt-in relay (${Array.from(relaysUsed).join(', ')})`
+        : rewroteAny
+          ? ' (direct CORS raw endpoint)'
+          : ' (direct CORS)';
       setUrlStatus(`✓ Fetched ${parts.join(' + ')}${viaNote}`, 'ok');
       showToast(`Fetched ${parts.join(' + ')}${viaNote}`);
       return true;
     } catch (err) {
-      if (err?.isCorsOrNet) {
-        const blocked = [];
-        try { if (rawFastaUrl) blocked.push(normalizeRemoteUrl(rawFastaUrl)); } catch {}
-        try { if (rawTreeUrl) blocked.push(normalizeRemoteUrl(rawTreeUrl)); } catch {}
-        setUrlStatus(`Blocked by remote CORS policy: ${err?.message || 'TypeError: Failed to fetch'}`, 'err');
-        setCorsHelper(blocked.length ? blocked : [rawFastaUrl || rawTreeUrl]);
+      if (err instanceof CorsBlockedError || err?.isCorsBlocked) {
+        setUrlStatus(err.message, 'err');
+        setCorsHelper(err);
       } else {
-        setCorsHelper([]);
+        setCorsHelper(null);
         setUrlStatus(`Fetch failed: ${err?.message || String(err)}`, 'err');
       }
-      showToast('Remote URL fetch blocked or failed — see options in dialog');
+      showToast(err?.isCorsBlocked ? 'CORS blocked direct fetch — see recovery options' : `Fetch failed: ${err?.message || err}`);
       return false;
     } finally {
       if (btn) btn.disabled = false;
@@ -1760,7 +1728,8 @@ function wireEvents() {
 
   const openUpload = () => {
     setUrlStatus('');
-    setCorsHelper([]);
+    setCorsHelper(null);
+    if (relayCheckbox) relayCheckbox.checked = getRelayOptIn();
     $('upload-modal').classList.remove('hidden');
   };
   const closeUpload = () => $('upload-modal').classList.add('hidden');
@@ -1769,20 +1738,40 @@ function wireEvents() {
   $('btn-cancel-upload').addEventListener('click', closeUpload);
   $('btn-fetch-urls')?.addEventListener('click', () => { fetchRemoteUrls(); });
   $('upload-cors-helper')?.addEventListener('click', (ev) => {
-    if (ev.target.closest('#btn-retry-cors-proxy')) {
-      const cb = $('upload-use-proxy');
-      if (cb) cb.checked = true;
-      fetchRemoteUrls({ forceProxy: true });
+    if (ev.target.closest('#btn-retry-cors-relay')) {
+      setRelayOptIn(true);
+      if (relayCheckbox) relayCheckbox.checked = true;
+      fetchRemoteUrls({ forceRelay: true });
       return;
     }
     const copyBtn = ev.target.closest('#btn-copy-curl');
     if (copyBtn) {
       const cmd = copyBtn.dataset.curl || '';
       navigator.clipboard?.writeText(cmd).then(
-        () => showToast('Copied curl command to clipboard'),
+        () => showToast('Copied curl | pbcopy command to clipboard'),
         () => showToast(cmd)
       );
+      return;
     }
+    if (ev.target.closest('#btn-focus-paste')) {
+      const ta = $('upload-fasta');
+      if (ta) {
+        ta.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        ta.focus();
+      }
+    }
+  });
+
+  // Window-wide drag-and-drop so files downloaded via "Open / Download File ↗" drop straight in
+  window.addEventListener('dragover', (e) => {
+    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+  });
+  window.addEventListener('drop', (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    if (e.target?.closest?.('#dropzone')) return; // handled by dropzone directly
+    e.preventDefault();
+    openUpload();
+    handleDroppedFiles(e.dataTransfer.files);
   });
   for (const id of ['upload-fasta-url', 'upload-tree-url']) {
     $(id)?.addEventListener('keydown', (ev) => {
@@ -1832,6 +1821,7 @@ function wireEvents() {
     app.cachedTreeText = tree;
     app.cachedAlignmentName = app.cachedAlignmentName || 'custom.fasta';
     app.cachedTreeName = tree ? (app.cachedTreeName || 'custom.nwk') : null;
+    syncCustomPackOption(app.cachedAlignmentName);
     app.params = { ...app.params, phenoForeground: fg, phenoPreset: '' };
     runLiveInference({
       packId: 'custom',
