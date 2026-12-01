@@ -227,6 +227,32 @@ def main():
             assert "tn93" in hiv_tel.lower() and "· 0 selected" not in hiv_tel, f"Expected tn93 + >0 selected for HIV-1 RT, got: {hiv_tel}"
             page.screenshot(path=str(SHOT_DIR / "07_workbench_hiv1_rt.png"), full_page=False)
 
+            # Verify facet pills actually filter in BOTH Workbench and Guided modes on HIV-1 RT!
+            page.locator('#pro-filter-pills [data-facet="SELECTED"]').click()
+            hiv_sel_rows = page.locator("#cohort-tbody tr").count()
+            page.locator('#pro-filter-pills [data-facet="SUGGESTIVE"]').click()
+            hiv_sug_rows = page.locator("#cohort-tbody tr").count()
+            page.locator('#pro-filter-pills [data-facet="SECTOR"]').click()
+            hiv_sec_rows = page.locator("#cohort-tbody tr").count()
+            print(f"    HIV-1 RT Workbench facets -> Selected:{hiv_sel_rows} Suggestive:{hiv_sug_rows} InSector:{hiv_sec_rows}")
+            assert hiv_sel_rows > 0 and hiv_sug_rows > 0 and hiv_sec_rows > 0 and hiv_sel_rows != hiv_sug_rows
+
+            # Toggle to Guided mode on HIV-1 RT and verify Guided facet pills also change cards!
+            page.keyboard.press("m")
+            page.wait_for_function("document.body.classList.contains('mode-guided')")
+            page.locator('#guided-filter-strip [data-facet="all"]').click()
+            guided_all_heading = page.locator("#guided-list-heading").inner_text()
+            page.locator('#guided-filter-strip [data-facet="SELECTED"]').click()
+            guided_sel_heading = page.locator("#guided-list-heading").inner_text()
+            guided_sel_cards = page.locator("#guided-cards-list .guided-card").count()
+            page.locator('#guided-filter-strip [data-facet="ARTIFACT"]').click()
+            guided_art_text = page.locator("#guided-cards-list").inner_text()
+            print(f"    HIV-1 RT Guided facets -> All:'{guided_all_heading}' | Selected:'{guided_sel_heading}' ({guided_sel_cards} cards) | Artifact:'{guided_art_text[:40]}'")
+            assert guided_all_heading != guided_sel_heading and guided_sel_cards > 0 and "No codons match" in guided_art_text
+            page.locator('#guided-filter-strip [data-facet="all"]').click()
+            page.keyboard.press("m")
+            page.wait_for_function("document.body.classList.contains('mode-pro')")
+
             print("[7d] Switching pack to Mammalian Smc6...")
             page.select_option("#pack-select", "smc6")
             wait_for_inference_done(page, timeout_ms=120000)

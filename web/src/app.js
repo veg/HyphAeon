@@ -544,9 +544,13 @@ function renderGuidedView() {
   // Faceted filter strip for Guided cards
   renderFacetPillsInto($('guided-filter-strip'));
 
-  // Build plain-language summary cards depending on active module
+  // Build plain-language summary cards depending on active module & active facet filter.
+  // When a specific codon facet (Selected, Suggestive, Artifact, In Sector, S1..S3, Changed)
+  // is selected, always project that filtered codon subset so every pill has immediate effect.
   const cardsEl = $('guided-cards-list');
-  if (app.module === 'epistasis' && epistasis.sectors.length > 0) {
+  const isUnfiltered = app.filterFacet === 'all' && !app.searchQuery.trim();
+
+  if (isUnfiltered && app.module === 'epistasis' && epistasis.sectors.length > 0) {
     $('guided-list-heading').textContent = 'Discovered 3D Epistatic Sectors (CESI)';
     $('guided-list-count').textContent = `${epistasis.sectors.length} sectors · ${epistasis.totalEdges} edges`;
     cardsEl.innerHTML = epistasis.sectors.map((sec) => {
@@ -574,7 +578,7 @@ function renderGuidedView() {
     return;
   }
 
-  if (app.module === 'phenotype' && phenotype && !phenotype.error && phenotype.sites.length > 0) {
+  if (isUnfiltered && app.module === 'phenotype' && phenotype && !phenotype.error && phenotype.sites.length > 0) {
     $('guided-list-heading').textContent = `PhyloWAS Convergent Sites (${phenotype.description})`;
     $('guided-list-count').textContent = `${phenotype.sigCount} FDR-sig · ${phenotype.fgCount} fg / ${phenotype.bgCount} bg`;
     cardsEl.innerHTML = phenotype.sites.slice(0, 24).map((h) => {
@@ -597,7 +601,7 @@ function renderGuidedView() {
     return;
   }
 
-  if (app.module === 'temporal' && temporal && !temporal.error && temporal.sites.length > 0) {
+  if (isUnfiltered && app.module === 'temporal' && temporal && !temporal.error && temporal.sites.length > 0) {
     $('guided-list-heading').textContent = `Temporal Selection Waves (${temporal.tMin}–${temporal.tMax})`;
     $('guided-list-count').textContent = `${temporal.nConfirmed} confirmed sweeps · ${temporal.nCandidates} candidates`;
     cardsEl.innerHTML = temporal.sites.slice(0, 24).map((t) => {
@@ -783,6 +787,9 @@ function renderWorkbenchMatrix() {
   // while keeping EVERY row linked to `activeSite` for synchronized Inspector triage!
   const thead = $('cohort-thead');
   const tbody = $('cohort-tbody');
+  const allowedSiteSet = app.filterFacet !== 'all' || app.searchQuery.trim()
+    ? new Set(getFilteredRows().map((r) => r.site))
+    : null;
 
   if (app.module === 'epistasis' && epistasis.edges.length > 0 && app.filterFacet === 'all') {
     thead.innerHTML = `<tr>
@@ -824,7 +831,8 @@ function renderWorkbenchMatrix() {
       <th class="num">Max ΔLRT</th>
       <th class="num">Min ΔLRT</th>
     </tr>`;
-    tbody.innerHTML = dmsRecords.map((d) => {
+    const list = allowedSiteSet ? dmsRecords.filter((d) => allowedSiteSet.has(d.site)) : dmsRecords;
+    tbody.innerHTML = list.map((d) => {
       const sel = d.site === app.activeSite;
       return `<tr class="${sel ? 'selected' : ''}" data-site="${d.site}">
         <td class="mono"><strong>c.${d.site}</strong></td>
@@ -850,7 +858,8 @@ function renderWorkbenchMatrix() {
       <th class="num">LRT</th>
       <th class="num">FDR q</th>
     </tr>`;
-    tbody.innerHTML = phenotype.sites.slice(0, 250).map((h) => {
+    const list = allowedSiteSet ? phenotype.sites.filter((h) => allowedSiteSet.has(h.site)) : phenotype.sites;
+    tbody.innerHTML = list.slice(0, 250).map((h) => {
       const sel = h.site === app.activeSite;
       const sig = h.qValue <= app.params.phenoAlpha;
       return `<tr class="${sel ? 'selected' : ''}" data-site="${h.site}">
@@ -877,7 +886,8 @@ function renderWorkbenchMatrix() {
       <th class="num">p_perm</th>
       <th class="num">Static LRT</th>
     </tr>`;
-    tbody.innerHTML = temporal.sites.slice(0, 250).map((t) => {
+    const list = allowedSiteSet ? temporal.sites.filter((t) => allowedSiteSet.has(t.site)) : temporal.sites;
+    tbody.innerHTML = list.slice(0, 250).map((t) => {
       const sel = t.site === app.activeSite;
       const bCls = t.isConfirmed ? 'badge-pass' : t.isCandidate ? 'badge-warn' : 'badge-basal';
       return `<tr class="${sel ? 'selected' : ''}" data-site="${t.site}">
@@ -1443,6 +1453,10 @@ function wireEvents() {
     const facetBtn = ev.target.closest('[data-facet]');
     if (facetBtn) {
       app.filterFacet = facetBtn.dataset.facet;
+      const filtered = getFilteredRows();
+      if (filtered.length > 0 && !filtered.some((r) => r.site === app.activeSite)) {
+        app.activeSite = filtered[0].site;
+      }
       renderAll();
       return;
     }
