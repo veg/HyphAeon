@@ -919,11 +919,11 @@ function renderInspector(slotEl) {
 
   // Quantitative 4-Gate Falsification Scorecard (exact observed vs threshold)
   const g1Text = `${row.distinctAas} AA state${row.distinctAas === 1 ? '' : 's'}, ${row.nonConsCount} non-consensus taxa (req ≥ 2 AA states)`;
-  const g2Text = `LRT = ${fmtNum(row.lrt, 3)} (req ≥ ${params.lrtMin}), mixture p = ${fmtP(row.pVal)} (req ≤ ${params.alphaMeme})`;
-  const g3Text = `BH FDR q = ${fmtP(row.qVal)} (req ≤ ${params.qFdr}) across ${app.result.meta.L} codons`;
+  const g2Text = `LRT = ${fmtNum(row.lrt, 3)} (req ≥ ${params.lrtMin}), MEME mixture p = ${fmtP(row.pVal)} (req ≤ ${params.alphaMeme})`;
+  const g3Text = `BH FDR q = ${fmtP(row.qVal)} (cutoff ≤ ${params.qFdr}) across ${app.result.meta.variableSites} variable codons`;
   const g4Text = row.patch
-    ? `Inside QC#${row.patch.id} (codons ${row.patch.start}–${row.patch.end}, k=${row.patch.k}, p_local=${fmtP(row.patch.pLocal)} ≤ ${params.patchPThresh})`
-    : `No hypergeometric artifact cluster (p_local > ${params.patchPThresh})`;
+    ? `Confirmed OCI artifact QC#${row.patch.id} (codons ${row.patch.start}–${row.patch.end}, OCI=${row.patch.oci}, run=${row.patch.topRun}, taxon=${row.patch.topTaxon || 'outlier'}, p_local=${fmtP(row.patch.pLocal)})`
+    : `Clean of single-taxon OCI artifact patches (p_local > ${params.patchPThresh} or low OCI)`;
 
   // Top Co-Selection Partners for active codon
   const partners = (app.result.epistasis?.edges || [])

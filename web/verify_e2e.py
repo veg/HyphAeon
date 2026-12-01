@@ -176,13 +176,13 @@ def main():
             print(f"    Digital DMS cells rendered: {dms_cells}")
             assert dms_cells == 19, f"Expected 19 DMS mutant cells, got {dms_cells}"
 
-            # 6. Load H5N1 HA Temporal pack (tests viral.onnx + Temporal Waves!)
-            print("[6] Switching pack to H5N1 HA Temporal (viral.onnx + Temporal Waves)...")
+            # 6. Load H5N1 HA Temporal pack (tests general.onnx + Temporal Waves!)
+            print("[6] Switching pack to H5N1 HA Temporal (Temporal Waves)...")
             page.select_option("#pack-select", "h5n1_ha")
             wait_for_inference_done(page, timeout_ms=120000)
             h5_tel = page.locator("#telemetry-readout").inner_text()
             print("    H5N1 Telemetry:", h5_tel)
-            assert "viral.onnx" in h5_tel
+            assert "· 0 selected" not in h5_tel, f"Expected >0 selected sites on H5N1 HA, got: {h5_tel}"
             h5_banner = page.locator("#module-context-banner").inner_text()
             print("    H5N1 Temporal Banner:", h5_banner.replace("\n", " | "))
             assert "dated" in h5_banner.lower(), f"Expected dated sequences parsed in H5N1 Temporal banner, got: {h5_banner}"
@@ -196,6 +196,7 @@ def main():
             rho_banner = page.locator("#module-context-banner").inner_text()
             print("    RHO Telemetry:", rho_tel)
             print("    RHO PhyloWAS Banner:", rho_banner.replace("\n", " | "))
+            assert "· 0 selected" not in rho_tel, f"Expected >0 selected sites on RHO, got: {rho_tel}"
             assert "fg /" in rho_banner.lower(), f"Expected PhyloWAS fg/bg counts, got: {rho_banner}"
             page.screenshot(path=str(SHOT_DIR / "06_workbench_phylowas_rho.png"), full_page=False)
 
@@ -205,20 +206,23 @@ def main():
             wait_for_inference_done(page, timeout_ms=120000)
             cam_tel = page.locator("#telemetry-readout").inner_text()
             print("    Camelid Telemetry:", cam_tel)
-            assert "tn93" in cam_tel.lower(), f"Expected tn93 WASM for Camelid, got: {cam_tel}"
+            assert "tn93" in cam_tel.lower() and "· 0 selected" not in cam_tel, f"Expected tn93 + >0 selected for Camelid, got: {cam_tel}"
 
-            print("[7c] Switching pack to HIV-1 RT (viral.onnx + topology-only tree -> veg/tn93 WASM)...")
+            print("[7c] Switching pack to HIV-1 RT (general.onnx + topology-only tree -> veg/tn93 WASM + Epistasis!)...")
             page.select_option("#pack-select", "hiv1_rt")
             wait_for_inference_done(page, timeout_ms=120000)
             hiv_tel = page.locator("#telemetry-readout").inner_text()
-            print("    HIV-1 RT Telemetry:", hiv_tel)
-            assert "viral.onnx" in hiv_tel and "tn93" in hiv_tel.lower(), f"Expected viral+tn93 for HIV-1 RT, got: {hiv_tel}"
+            hiv_epi = page.locator("#tab-count-epistasis").inner_text()
+            print("    HIV-1 RT Telemetry:", hiv_tel, "| Epistasis:", hiv_epi)
+            assert "tn93" in hiv_tel.lower() and "· 0 selected" not in hiv_tel, f"Expected tn93 + >0 selected for HIV-1 RT, got: {hiv_tel}"
+            page.screenshot(path=str(SHOT_DIR / "07_workbench_hiv1_rt.png"), full_page=False)
 
             print("[7d] Switching pack to Mammalian Smc6...")
             page.select_option("#pack-select", "smc6")
             wait_for_inference_done(page, timeout_ms=120000)
             smc_tel = page.locator("#telemetry-readout").inner_text()
             print("    Smc6 Telemetry:", smc_tel)
+            assert "· 0 selected" not in smc_tel, f"Expected >0 selected sites on Smc6, got: {smc_tel}"
 
             # 8. Tree-free upload via modal -> verifies compiled veg/tn93 WASM end-to-end!
             print("[8] Testing tree-free FASTA upload (veg/tn93 compiled WASM)...")

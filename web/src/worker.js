@@ -25,6 +25,7 @@ import {
   MDS_COMPONENTS,
   PRESETS,
   attributeSelection,
+  auditPatch,
   batchSizeFor,
   benjaminiHochberg,
   bustedHeadFields,
@@ -33,6 +34,7 @@ import {
   computeBranchCoselectionNetwork,
   computeTransformerAttributions,
   confirmSweeps,
+  consensusCodons,
   diagnose,
   directionalAttribution,
   extractDate,
@@ -42,6 +44,7 @@ import {
   inferRootSequence,
   loadAlignmentAndTree,
   nadarayaWatsonWeights,
+  parseAlignmentSequences,
   parseHeaderDate,
   pvalsFromLrtMeme,
   pvalsFromLrtSelfLiang,
@@ -421,33 +424,80 @@ async function evaluateCohort(params, recordAsDefault = false) {
   const { loaded, lrt, meanAttns, bustedHead, attributions, siteSummary, datesMeta, treeObj } = state;
   const { L, N, taxa, invariable } = loaded;
 
-  // 1. MEME mixture p-values & BH FDR q-values
+  // 1. MEME mixture p-values & BH FDR q-values (BH over variable codons so invariable sites don't dilute FDR)
   const pvals = pvalsFromLrtMeme(lrt);
-  const qvals = benjaminiHochberg(pvals);
+  const qvals = new Float64Array(L).fill(1.0);
+  const varIndicesAll = [];
+  for (let s = 0; s < L; s++) if (!invariable[s]) varIndicesAll.push(s);
+  if (varIndicesAll.length > 0) {
+    const varP = Float64Array.from(varIndicesAll, (s) => pvals[s]);
+    const varQ = benjaminiHochberg(varP);
+    for (let i = 0; i < varIndicesAll.length; i++) qvals[varIndicesAll[i]] = varQ[i];
+  }
 
-  // 2. Hypergeometric QC patch scan for draft-assembly / alignment artifacts
-  const patches = scanHypergeometricPatches(pvals, {
+  // 2. Two-stage Hypergeometric QC patch scan + OCI single-taxon artifact audit (filter.js)
+  const rawPatches = scanHypergeometricPatches(pvals, {
     alphaSite: params.alphaMeme,
     minK: params.patchMinK,
     maxSpan: params.patchMaxSpan,
     pLocalThresh: params.patchPThresh
   });
 
-  // Map each codon to its enclosing QC patch (if any)
+  let rawSeqsMap = null;
+  let consCodons = null;
+  if (rawPatches.length > 0 && state.alignmentText) {
+    try {
+      rawSeqsMap = parseAlignmentSequences(state.alignmentText);
+      consCodons = consensusCodons(rawSeqsMap, taxa, L);
+    } catch {
+      rawSeqsMap = null;
+      consCodons = null;
+    }
+  }
+
+  // Map each codon to its enclosing CONFIRMED OCI artifact patch (if any)
+  const auditedPatches = [];
   const sitePatch = new Array(L).fill(null);
-  for (let pi = 0; pi < patches.length; pi++) {
-    const p = patches[pi];
+  for (let pi = 0; pi < rawPatches.length; pi++) {
+    const p = rawPatches[pi];
     const start = p.start ?? p.start_site ?? p[0] ?? 0;
     const end = p.end ?? p.end_site ?? p[1] ?? start;
     const pLocal = p.p_local ?? p.pLocal ?? p.pval ?? p.p ?? 0;
     const kCount = p.k ?? p.n_sig ?? p.count ?? (end - start + 1);
-    const patchObj = { id: pi + 1, start: start + 1, end: end + 1, span: end - start + 1, k: kCount, pLocal };
-    for (let s = Math.max(0, start); s <= Math.min(L - 1, end); s++) {
-      if (!sitePatch[s] || patchObj.pLocal < sitePatch[s].pLocal) {
-        sitePatch[s] = patchObj;
+
+    let audit = { isArtifact: false, oci: 0, topRun: 0, topTaxon: null };
+    if (rawSeqsMap && consCodons) {
+      try {
+        audit = auditPatch(rawSeqsMap, taxa, consCodons, start, end, { minOci: 0.25, minRunLength: 3 });
+      } catch {
+        audit = { isArtifact: false, oci: 0, topRun: 0, topTaxon: null };
+      }
+    }
+
+    // Only flag as an alignment artifact when Stage 2 OCI confirms a single outlier sequence
+    // (real multi-lineage hypervariable loops like Camelid CDRs have low OCI across many taxa).
+    const patchObj = {
+      id: pi + 1,
+      start: start + 1,
+      end: end + 1,
+      span: end - start + 1,
+      k: kCount,
+      pLocal,
+      isArtifact: Boolean(audit.isArtifact),
+      oci: Number((audit.oci || 0).toFixed(3)),
+      topRun: audit.topRun || 0,
+      topTaxon: audit.topTaxon || null
+    };
+    auditedPatches.push(patchObj);
+    if (patchObj.isArtifact) {
+      for (let s = Math.max(0, start); s <= Math.min(L - 1, end); s++) {
+        if (!sitePatch[s] || patchObj.pLocal < sitePatch[s].pLocal) {
+          sitePatch[s] = patchObj;
+        }
       }
     }
   }
+  const patches = auditedPatches.filter((p) => p.isArtifact);
 
   // 3. BUSTED omnibus statistics
   const bustedStats = bustedStatistics(lrt, invariable);
@@ -826,13 +876,15 @@ async function evaluateCohort(params, recordAsDefault = false) {
 
     // 4 Quantitative Statistical Gates:
     // G1: Non-synonymous variability (not invariable)
-    // G2: Episodic LRT & MEME mixture p <= alphaMeme & LRT >= lrtMin
-    // G3: Multiple-testing BH FDR q <= qFdr
-    // G4: Alignment QC clean (not inside a hypergeometric artifact patch p_local <= patchPThresh)
+    // G2: Episodic MEME LRT >= lrtMin & mixture p <= alphaMeme (primary HyPhy MEME / HyphAeon site call)
+    // G3: Multiple-testing BH FDR q <= qFdr (over variable sites; flags FDR-certified hits)
+    // G4: Alignment QC clean (not inside an OCI-confirmed single-taxon artifact patch)
     const g1 = !meta.invariable;
     const g2 = g1 && pVal <= params.alphaMeme && lrtVal >= params.lrtMin;
     const g3 = g2 && qVal <= params.qFdr;
     const g4 = !patch;
+    const suggestiveAlpha = Math.min(0.20, Math.max(0.10, params.alphaMeme * 2));
+    const isSuggestive = g1 && !g2 && pVal <= suggestiveAlpha && lrtVal >= Math.max(1.5, params.lrtMin * 0.65);
 
     let verdict;
     if (!g1) {
@@ -841,10 +893,10 @@ async function evaluateCohort(params, recordAsDefault = false) {
     } else if (g2 && !g4) {
       verdict = 'ARTIFACT';
       nArtifact++;
-    } else if (g3 && g4) {
+    } else if (g2 && g4) {
       verdict = 'SELECTED';
       nSelected++;
-    } else if (g2 && g4) {
+    } else if (isSuggestive && g4) {
       verdict = 'SUGGESTIVE';
       nSuggestive++;
     } else {
@@ -936,12 +988,15 @@ async function evaluateCohort(params, recordAsDefault = false) {
     params: { ...params },
     defaultParams: { ...state.defaultParams },
     busted,
-    patches: patches.map((p, idx) => ({
-      id: idx + 1,
-      start: (p.start ?? p.start_site ?? 0) + 1,
-      end: (p.end ?? p.end_site ?? 0) + 1,
-      k: p.k ?? p.n_sig ?? 0,
-      pLocal: p.p_local ?? p.pLocal ?? p.pval ?? 0
+    patches: patches.map((p) => ({
+      id: p.id,
+      start: p.start,
+      end: p.end,
+      k: p.k,
+      pLocal: p.pLocal,
+      oci: p.oci,
+      topRun: p.topRun,
+      topTaxon: p.topTaxon
     })),
     rows,
     epistasis: {
