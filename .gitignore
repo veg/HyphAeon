@@ -94,3 +94,6 @@ REVIEW.md
 
 # Local debug data (not for version control)
 examples/hpi/
+
+# Web workbench build dependencies
+web/node_modules/

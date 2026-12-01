@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""
+Mandatory End-to-End Playwright Verification for HyphAeon Dual-Density Workbench.
+Asserts zero console.error / pageerror, live ONNX WASM inference, TN93 WASM,
+in-memory parameter tuning + delta pill, faceted search, keyboard triage,
+Digital DMS, zero horizontal overflow, and saves desktop & laptop screenshots.
+"""
+
+import http.server
+import os
+import socketserver
+import threading
+import time
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+DOCS_DIR = Path("/Users/sergei/Projects/HyphAeon/docs")
+SHOT_DIR = Path("/Users/sergei/.gemini/antigravity-cli/brain/b91d0480-259f-46f3-a1ba-5260b96b9b2e/scratch/e2e_shots")
+SHOT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory=str(DOCS_DIR), **kwargs)
+
+    def end_headers(self):
+        # Ensure proper MIME types for .wasm and .mjs
+        super().end_headers()
+
+    def log_message(self, format, *args):
+        pass
+
+
+QuietHandler.extensions_map.update({
+    ".wasm": "application/wasm",
+    ".mjs": "application/javascript",
+    ".js": "application/javascript",
+    ".json": "application/json",
+    ".onnx": "application/octet-stream",
+})
+
+
+def start_server():
+    httpd = socketserver.TCPServer(("127.0.0.1", 0), QuietHandler)
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    return httpd, port
+
+
+def wait_for_inference_done(page, timeout_ms=90000):
+    # Wait until progress banner is hidden AND telemetry shows 'codons/s'
+    page.wait_for_function(
+        """() => {
+            const b = document.getElementById('progress-banner');
+            const t = document.getElementById('telemetry-readout')?.textContent || '';
+            return b && b.classList.contains('hidden') && t.includes('codons/s');
+        }""",
+        timeout=timeout_ms,
+    )
+
+
+def main():
+    httpd, port = start_server()
+    base_url = f"http://127.0.0.1:{port}/index.html"
+    errors = []
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+
+            page.on("console", lambda msg: errors.append(f"CONSOLE {msg.type}: {msg.text}") if msg.type == "error" else None)
+            page.on("pageerror", lambda err: errors.append(f"PAGEERROR: {err}"))
+
+            # 1. Load Guided mode (?mode=guided)
+            print("[1] Loading ?mode=guided (Bat OAS1 live ONNX WASM)...")
+            page.goto(f"{base_url}?mode=guided", wait_until="domcontentloaded")
+            wait_for_inference_done(page)
+
+            telemetry = page.locator("#telemetry-readout").inner_text()
+            print("    Telemetry:", telemetry)
+            assert "bat_oas1" in page.locator("#pack-select").input_value()
+            assert "general.onnx" in telemetry
+
+            # Check zero horizontal overflow in Guided desktop
+            overflow_guided = page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+            assert not overflow_guided, "Horizontal overflow detected in Guided desktop view"
+            page.screenshot(path=str(SHOT_DIR / "01_guided_desktop_1440.png"), full_page=False)
+
+            # Narrow laptop viewport check in Guided mode
+            page.set_viewport_size({"width": 1280, "height": 800})
+            time.sleep(0.2)
+            overflow_guided_laptop = page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+            assert not overflow_guided_laptop, "Horizontal overflow detected in Guided 1280x800 view"
+            page.screenshot(path=str(SHOT_DIR / "02_guided_laptop_1280.png"), full_page=False)
+
+            # 2. Switch to Pro Workbench mode via `m` keyboard shortcut (zero reload!)
+            print("[2] Switching to Pro Workbench via `m` shortcut...")
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.keyboard.press("m")
+            page.wait_for_function("document.body.classList.contains('mode-pro')")
+            assert "mode=pro" in page.url
+            overflow_pro = page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+            assert not overflow_pro, "Horizontal overflow detected in Pro Workbench 1440x900"
+
+            # Verify cohort table populated
+            row_count = page.locator("#cohort-tbody tr").count()
+            print(f"    Cohort Matrix rows rendered: {row_count}")
+            assert row_count > 100, f"Expected >100 codon rows, got {row_count}"
+
+            # 3. Live parameter tuning -> Delta Pill update without reload
+            print("[3] Testing live parameter tuning & Delta Pill...")
+            page.locator('#ribbon-presets [data-preset="sensitive"]').click()
+            page.wait_for_function(
+                """() => {
+                    const el = document.getElementById('delta-pill');
+                    return el && !el.classList.contains('clean') && el.textContent.includes('changed');
+                }""",
+                timeout=10000,
+            )
+            delta_text = page.locator("#delta-pill").inner_text()
+            print("    Delta pill after Sensitive preset:", delta_text)
+
+            # Screenshot Pro Workbench with active Delta pill
+            page.screenshot(path=str(SHOT_DIR / "03_workbench_desktop_1440.png"), full_page=False)
+
+            # Narrow laptop viewport check in Pro Workbench
+            page.set_viewport_size({"width": 1280, "height": 800})
+            time.sleep(0.2)
+            overflow_pro_laptop = page.evaluate("document.documentElement.scrollWidth > window.innerWidth")
+            assert not overflow_pro_laptop, "Horizontal overflow detected in Pro Workbench 1280x800"
+            page.screenshot(path=str(SHOT_DIR / "04_workbench_laptop_1280.png"), full_page=False)
+            page.set_viewport_size({"width": 1440, "height": 900})
+
+            # Reset parameters via `r` shortcut
+            page.keyboard.press("r")
+            page.wait_for_function(
+                "() => document.getElementById('delta-pill')?.classList.contains('clean')",
+                timeout=10000,
+            )
+            print("    Reset (`r`) restored:", page.locator("#delta-pill").inner_text())
+
+            # 4. Faceted filter + Search + Keyboard triage (j / ArrowDown)
+            print("[4] Testing faceted filter, search, and j/k row triage...")
+            page.locator('#pro-filter-pills [data-facet="SELECTED"]').click()
+            sel_count = page.locator("#cohort-tbody tr").count()
+            print(f"    Filtered to SELECTED: {sel_count} rows")
+            page.locator('#pro-filter-pills [data-facet="all"]').click()
+
+            # Focus search via `/`
+            page.keyboard.press("/")
+            page.keyboard.type("c.1")
+            time.sleep(0.15)
+            search_count = page.locator("#cohort-tbody tr").count()
+            print(f"    Search 'c.1' matched {search_count} rows")
+            assert 0 < search_count < row_count
+            page.keyboard.press("Escape")
+            time.sleep(0.15)
+
+            # Triage via ArrowDown and confirm Inspector active codon changes
+            before_coord = page.locator("#coord-readout").inner_text()
+            page.keyboard.press("ArrowDown")
+            time.sleep(0.15)
+            after_coord = page.locator("#coord-readout").inner_text()
+            print("    Before ArrowDown:", before_coord[:60])
+            print("    After ArrowDown: ", after_coord[:60])
+            assert before_coord != after_coord, "Inspector coord readout did not update on ArrowDown"
+
+            # 5. Live on-demand Digital DMS (19 mutants via ONNX WASM)
+            print("[5] Running live 19-mutant Digital DMS on active site...")
+            page.locator("#btn-inspect-dms").click()
+            page.wait_for_selector(".dms-grid .dms-cell", timeout=45000)
+            dms_cells = page.locator(".dms-grid .dms-cell").count()
+            print(f"    Digital DMS cells rendered: {dms_cells}")
+            assert dms_cells == 19, f"Expected 19 DMS mutant cells, got {dms_cells}"
+
+            # 6. Load H5N1 HA Temporal pack (tests viral.onnx + Temporal Waves!)
+            print("[6] Switching pack to H5N1 HA Temporal (viral.onnx + Temporal Waves)...")
+            page.select_option("#pack-select", "h5n1_ha")
+            wait_for_inference_done(page, timeout_ms=120000)
+            h5_tel = page.locator("#telemetry-readout").inner_text()
+            print("    H5N1 Telemetry:", h5_tel)
+            assert "viral.onnx" in h5_tel
+            h5_banner = page.locator("#module-context-banner").inner_text()
+            print("    H5N1 Temporal Banner:", h5_banner.replace("\n", " | "))
+            assert "dated" in h5_banner.lower(), f"Expected dated sequences parsed in H5N1 Temporal banner, got: {h5_banner}"
+            page.screenshot(path=str(SHOT_DIR / "05_workbench_temporal_h5n1.png"), full_page=False)
+
+            # 7. Load Rhodopsin Marine PhyloWAS pack (tests PhyloWAS/PARS!)
+            print("[7] Switching pack to Rhodopsin Marine PhyloWAS...")
+            page.select_option("#pack-select", "rho_marine")
+            wait_for_inference_done(page, timeout_ms=120000)
+            rho_tel = page.locator("#telemetry-readout").inner_text()
+            rho_banner = page.locator("#module-context-banner").inner_text()
+            print("    RHO Telemetry:", rho_tel)
+            print("    RHO PhyloWAS Banner:", rho_banner.replace("\n", " | "))
+            assert "fg /" in rho_banner.lower(), f"Expected PhyloWAS fg/bg counts, got: {rho_banner}"
+            page.screenshot(path=str(SHOT_DIR / "06_workbench_phylowas_rho.png"), full_page=False)
+
+            # 8. Tree-free upload via modal -> verifies compiled veg/tn93 WASM end-to-end!
+            print("[8] Testing tree-free FASTA upload (veg/tn93 compiled WASM)...")
+            bat_fasta = (DOCS_DIR / "examples" / "bat_oas1.fasta").read_text()
+            page.locator("#btn-upload").click()
+            page.locator("#upload-fasta").fill(bat_fasta)
+            page.locator("#upload-tree").fill("")
+            page.locator("#btn-run-upload").click()
+            wait_for_inference_done(page, timeout_ms=90000)
+            tn_tel = page.locator("#telemetry-readout").inner_text()
+            print("    Tree-Free TN93 Telemetry:", tn_tel)
+            assert "tn93" in tn_tel.lower(), f"Expected veg/tn93 WASM in telemetry, got: {tn_tel}"
+
+            # 9. Direct URL ?mode=pro load check
+            print("[9] Direct ?mode=pro load check...")
+            page.goto(f"{base_url}?mode=pro", wait_until="domcontentloaded")
+            wait_for_inference_done(page, timeout_ms=90000)
+            assert page.evaluate("document.body.classList.contains('mode-pro')")
+
+            browser.close()
+
+        if errors:
+            print("\nFAILURES DETECTED:")
+            for e in errors:
+                print("  ", e)
+            raise SystemExit(1)
+
+        print("\nALL E2E CHECKS PASSED WITH ZERO CONSOLE/PAGE ERRORS!")
+        print("Screenshots saved in:", SHOT_DIR)
+    finally:
+        httpd.shutdown()
+
+
+if __name__ == "__main__":
+    main()
