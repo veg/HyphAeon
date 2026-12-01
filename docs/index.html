@@ -96,6 +96,16 @@
       </select>
     </div>
 
+    <div class="param-group" data-param-group="maxSpecies">
+      <label class="param-label" for="param-maxspecies"><span class="param-sym">N</span><sub>max</sub></label>
+      <select id="param-maxspecies" class="param-select" title="Max taxa cap via Faith's PD downsampling (O(N²) attention; triggers ONNX re-scoring)">
+        <option value="128">128 (fast)</option>
+        <option value="256" selected>256 (default)</option>
+        <option value="512">512 (deep)</option>
+        <option value="768">All (≤768)</option>
+      </select>
+    </div>
+
     <span class="divider-v" aria-hidden="true"></span>
 
     <div class="param-group" data-param-group="alphaMeme">
@@ -278,6 +288,16 @@
           <select id="upload-model">
             <option value="general">general.onnx — Deep-time / cross-species (TOGA mammalian 742 species)</option>
             <option value="viral">viral.onnx — Viral / shallow divergence (+9,300 Datamonkey viral alignments)</option>
+          </select>
+        </div>
+
+        <div class="field-row">
+          <label for="upload-maxspecies">Max Taxa Cap (N<sub>max</sub> via Faith's PD — O(N²) attention cost)</label>
+          <select id="upload-maxspecies">
+            <option value="128">128 taxa — Fast exploratory screening (~1–2 s)</option>
+            <option value="256" selected>256 taxa — Balanced default (~6 s)</option>
+            <option value="512">512 taxa — Deep phylogenetic &amp; PhyloWAS power (~20–30 s)</option>
+            <option value="768">All (≤768 taxa) — Full alignment cap (arena-safe batching)</option>
           </select>
         </div>
 

@@ -225,12 +225,15 @@ export function buildCliCommand({ module, meta, params }) {
   const aln = meta?.alignmentName || 'alignment.fasta';
   const treeFlag = meta?.treeName ? ` -t ${meta.treeName}` : ' --use-tn93';
   const variantFlag = meta?.modelVariant === 'viral' ? ' --model-variant viral' : '';
+  const maxSpFlag = meta?.maxSpecies && (meta.downsampled || meta.maxSpecies !== 256)
+    ? ` --max-species ${meta.maxSpecies}`
+    : '';
 
   if (module === 'epistasis') {
-    return `hyphaeon epistasis -a ${aln}${treeFlag}${variantFlag} --min-sim ${params.minSim} --max-fdr ${params.maxEdgeFdr} --min-coherence ${params.minCoherence} --n-permutations ${params.nPermutations} -o epistasis.json -c edges.csv`;
+    return `hyphaeon epistasis -a ${aln}${treeFlag}${variantFlag}${maxSpFlag} --min-sim ${params.minSim} --max-fdr ${params.maxEdgeFdr} --min-coherence ${params.minCoherence} --n-permutations ${params.nPermutations} -o epistasis.json -c edges.csv`;
   }
   if (module === 'dms') {
-    return `hyphaeon dms -a ${aln}${treeFlag}${variantFlag} -o dms.json -c dms.csv`;
+    return `hyphaeon dms -a ${aln}${treeFlag}${variantFlag}${maxSpFlag} -o dms.json -c dms.csv`;
   }
   if (module === 'phenotype') {
     const fg = params.phenoForeground
@@ -238,12 +241,12 @@ export function buildCliCommand({ module, meta, params }) {
       : params.phenoPreset
         ? ` --preset ${params.phenoPreset}`
         : ' --preset marine';
-    return `hyphaeon phenotype -a ${aln}${treeFlag}${variantFlag}${fg} --alpha ${params.phenoAlpha} --permulations ${params.phenoPermulations || 0} --n-permutations ${params.nPermutations} -o phenotype.json -c phenotype_sites.csv`;
+    return `hyphaeon phenotype -a ${aln}${treeFlag}${variantFlag}${maxSpFlag}${fg} --alpha ${params.phenoAlpha} --permulations ${params.phenoPermulations || 0} --n-permutations ${params.nPermutations} -o phenotype.json -c phenotype_sites.csv`;
   }
   if (module === 'temporal') {
     const bw = params.temporalBandwidth > 0 ? ` -bw ${params.temporalBandwidth}` : '';
-    return `hyphaeon temporal -a ${aln}${treeFlag}${variantFlag} --sweep-mode ${params.temporalSweepMode}${bw} -B ${params.temporalPerms} --perm-alpha ${params.temporalPermAlpha} -o temporal_summary.json`;
+    return `hyphaeon temporal -a ${aln}${treeFlag}${variantFlag}${maxSpFlag} --sweep-mode ${params.temporalSweepMode}${bw} -B ${params.temporalPerms} --perm-alpha ${params.temporalPermAlpha} -o temporal_summary.json`;
   }
   // Default: selection & QC
-  return `hyphaeon meme -a ${aln}${treeFlag}${variantFlag} --filter --filter-p-thresh ${params.patchPThresh} -o results.json -c results.csv`;
+  return `hyphaeon meme -a ${aln}${treeFlag}${variantFlag}${maxSpFlag} --filter --filter-p-thresh ${params.patchPThresh} -o results.json -c results.csv`;
 }

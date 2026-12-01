@@ -194,11 +194,21 @@ def main():
             wait_for_inference_done(page, timeout_ms=120000)
             rho_tel = page.locator("#telemetry-readout").inner_text()
             rho_banner = page.locator("#module-context-banner").inner_text()
-            print("    RHO Telemetry:", rho_tel)
+            print("    RHO Telemetry (N_max=256):", rho_tel)
             print("    RHO PhyloWAS Banner:", rho_banner.replace("\n", " | "))
             assert "· 0 selected" not in rho_tel, f"Expected >0 selected sites on RHO, got: {rho_tel}"
+            assert "faith's pd" in rho_tel.lower(), f"Expected Faith's PD downsampling note on RHO, got: {rho_tel}"
             assert "fg /" in rho_banner.lower(), f"Expected PhyloWAS fg/bg counts, got: {rho_banner}"
             page.screenshot(path=str(SHOT_DIR / "06_workbench_phylowas_rho.png"), full_page=False)
+
+            print("[7a] Tuning N_max -> 128 (fast) on Rhodopsin...")
+            page.select_option("#param-maxspecies", "128")
+            wait_for_inference_done(page, timeout_ms=120000)
+            rho_128 = page.locator("#telemetry-readout").inner_text()
+            print("    RHO Telemetry (N_max=128):", rho_128)
+            assert "128/" in rho_128, f"Expected 128/N downsampled readout, got: {rho_128}"
+            page.select_option("#param-maxspecies", "256")
+            wait_for_inference_done(page, timeout_ms=120000)
 
             # 7b. Verify topology-only tree packs (Camelid VHH + HIV-1 RT -> automatic veg/tn93 WASM!)
             print("[7b] Switching pack to Camelid VHH (topology-only tree -> veg/tn93 WASM)...")

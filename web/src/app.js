@@ -23,6 +23,7 @@ const app = {
   defaultParams: { ...PACKS[0].defaultParams },
   activePreset: 'balanced',
   modelVariant: PACKS[0].modelVariant,
+  maxSpecies: 256,
   cachedAlignmentText: null,
   cachedTreeText: null,
   cachedAlignmentName: PACKS[0].alignmentFile,
@@ -204,6 +205,13 @@ const PARAM_BINDINGS = [
 
 function syncParamInputs() {
   $('param-model').value = app.modelVariant;
+  const maxSpEl = $('param-maxspecies');
+  if (maxSpEl) {
+    maxSpEl.value = String(app.maxSpecies);
+    maxSpEl.closest('.param-group')?.classList.toggle('modified', app.maxSpecies !== 256);
+  }
+  const upMaxSpEl = $('upload-maxspecies');
+  if (upMaxSpEl) upMaxSpEl.value = String(app.maxSpecies);
   for (const b of PARAM_BINDINGS) {
     const el = $(b.id);
     if (el && app.params[b.key] !== undefined) {
@@ -259,6 +267,22 @@ function resetParameters() {
   app.params = { ...app.defaultParams };
   app.activePreset = 'balanced';
   if (app.filterFacet === 'CHANGED') app.filterFacet = 'all';
+  if (app.maxSpecies !== 256 && app.cachedAlignmentText) {
+    app.maxSpecies = 256;
+    syncParamInputs();
+    runLiveInference({
+      packId: app.packId,
+      alignmentName: app.cachedAlignmentName,
+      treeName: app.cachedTreeName,
+      alignmentText: app.cachedAlignmentText,
+      treeText: app.cachedTreeText,
+      modelVariant: app.modelVariant,
+      maxSpecies: app.maxSpecies,
+      params: app.params
+    });
+    showToast('Parameters and N_max reset to pack defaults');
+    return;
+  }
   syncParamInputs();
   scheduleRecompute();
   showToast('Parameters reset to loaded pack defaults');
@@ -304,6 +328,7 @@ async function loadPack(packId) {
       alignmentText,
       treeText,
       modelVariant: pack.modelVariant,
+      maxSpecies: app.maxSpecies,
       params: app.params,
       targetModule: pack.defaultModule
     });
@@ -320,10 +345,11 @@ async function runLiveInference({
   alignmentText,
   treeText,
   modelVariant,
+  maxSpecies = app.maxSpecies,
   params,
   targetModule = null
 }) {
-  setBusy(true, `Running local ONNX WASM inference (${modelVariant}.onnx)...`);
+  setBusy(true, `Running local ONNX WASM inference (${modelVariant}.onnx, N_max=${maxSpecies})...`);
   try {
     const res = await callWorker('analyze', {
       packId,
@@ -332,7 +358,7 @@ async function runLiveInference({
       alignmentText,
       treeText,
       modelVariant,
-      maxSpecies: 256,
+      maxSpecies,
       params
     });
     app.result = res.result;
@@ -453,8 +479,11 @@ function renderTelemetryFooter() {
   const { meta, summary } = app.result;
   const distEngine = meta.tn93Used ? `${meta.tn93Release || 'veg/tn93'} WASM` : 'Patristic Tree';
   const verifyTag = meta.modelVerified ? 'SHA-256 ✓' : 'local';
+  const taxaTag = meta.downsampled && meta.rawTaxaCount > meta.N
+    ? `${meta.N}/${meta.rawTaxaCount} taxa (Faith's PD)`
+    : `${meta.N} taxa`;
   $('telemetry-readout').textContent =
-    `Zero server upload · ${meta.codonsPerSec.toLocaleString()} codons/s · ${meta.L} codons × ${meta.N} taxa in ${meta.inferElapsedMs} ms (re-eval ${meta.evalElapsedMs} ms) · ${meta.modelVariant}.onnx (${verifyTag}) · ${distEngine} · ${summary.nSelected} selected`;
+    `Zero server upload · ${meta.codonsPerSec.toLocaleString()} codons/s · ${meta.L} codons × ${taxaTag} in ${meta.inferElapsedMs} ms (re-eval ${meta.evalElapsedMs} ms) · ${meta.modelVariant}.onnx (${verifyTag}) · ${distEngine} · ${summary.nSelected} selected`;
 }
 
 // ============================================================================
@@ -463,9 +492,12 @@ function renderTelemetryFooter() {
 function renderGuidedView() {
   const { meta, summary, busted, epistasis, phenotype, temporal } = app.result;
   const pack = PACKS.find((p) => p.id === meta.packId);
+  const taxaBadge = meta.downsampled && meta.rawTaxaCount > meta.N
+    ? `${meta.N}/${meta.rawTaxaCount} taxa (Faith's PD)`
+    : `${meta.N} taxa`;
 
   $('guided-pack-name').textContent = pack ? pack.name : meta.alignmentName;
-  $('guided-pack-badge').textContent = `${meta.modelVariant}.onnx · ${meta.tn93Used ? 'TN93 WASM' : 'Tree'} · ${meta.N} taxa × ${meta.L} codons`;
+  $('guided-pack-badge').textContent = `${meta.modelVariant}.onnx · ${meta.tn93Used ? 'TN93 WASM' : 'Tree'} · ${taxaBadge} × ${meta.L} codons`;
   $('guided-pack-desc').textContent = pack
     ? pack.description
     : `Custom local alignment (${meta.alignmentName}) scored entirely in-browser via ONNX Runtime WebAssembly.`;
@@ -1363,6 +1395,25 @@ function wireEvents() {
       alignmentText: app.cachedAlignmentText,
       treeText: app.cachedTreeText,
       modelVariant: nextModel,
+      maxSpecies: app.maxSpecies,
+      params: app.params
+    });
+  });
+
+  // Max taxa cap switch (re-runs Faith's PD downsampling + ONNX on cached alignment)
+  $('param-maxspecies').addEventListener('change', () => {
+    const nextMax = Number($('param-maxspecies').value) || 256;
+    if (nextMax === app.maxSpecies || !app.cachedAlignmentText) return;
+    app.maxSpecies = nextMax;
+    syncParamInputs();
+    runLiveInference({
+      packId: app.packId,
+      alignmentName: app.cachedAlignmentName,
+      treeName: app.cachedTreeName,
+      alignmentText: app.cachedAlignmentText,
+      treeText: app.cachedTreeText,
+      modelVariant: app.modelVariant,
+      maxSpecies: nextMax,
       params: app.params
     });
   });
@@ -1535,10 +1586,13 @@ function wireEvents() {
     const tree = $('upload-tree').value.trim() || null;
     const fg = $('upload-fg').value.trim();
     const modelVariant = $('upload-model').value;
+    const maxSpecies = Number($('upload-maxspecies')?.value) || app.maxSpecies;
     closeUpload();
 
     app.packId = 'custom';
     app.modelVariant = modelVariant;
+    app.maxSpecies = maxSpecies;
+    syncParamInputs();
     app.cachedAlignmentText = fasta;
     app.cachedTreeText = tree;
     app.cachedAlignmentName = app.cachedAlignmentName || 'custom.fasta';
@@ -1551,6 +1605,7 @@ function wireEvents() {
       alignmentText: fasta,
       treeText: tree,
       modelVariant,
+      maxSpecies,
       params: app.params
     });
   });

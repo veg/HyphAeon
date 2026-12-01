@@ -88,6 +88,10 @@ let state = {
   alignmentName: null,
   treeName: null,
   modelVariant: 'general',
+  maxSpecies: 256,
+  rawTaxaCount: 0,
+  downsampled: false,
+  duplicatesCollapsed: 0,
   modelSha256: null,
   modelVerified: false,
   tn93Used: false,
@@ -202,6 +206,17 @@ async function getTn93(reqId) {
 /**
  * Build ONNX feeds for an arbitrary list of site indices (or custom c/a batches).
  */
+/**
+ * Arena-safe batch size for 32-bit browser ONNX WASM (~930 B/pair per site in ORT arena).
+ * Keeps peak transient working set safely under ~320 MB even at N = 512–768.
+ */
+function safeBrowserBatchSize(N, maxBatch = 24) {
+  const nSafe = Math.max(1, N);
+  const byArena = Math.max(1, Math.floor(320e6 / (930 * nSafe * nSafe)));
+  const byTensor = batchSizeFor(nSafe, 32 * 1024 * 1024);
+  return Math.max(1, Math.min(maxBatch, byArena, byTensor));
+}
+
 function buildFeedsForIndices(loaded, indices) {
   const { c, a, d, z, N } = loaded;
   const b = indices.length;
@@ -963,6 +978,10 @@ async function evaluateCohort(params, recordAsDefault = false) {
       modelVerified: state.modelVerified,
       tn93Used: state.tn93Used,
       tn93Release: state.tn93Release,
+      maxSpecies: state.maxSpecies,
+      rawTaxaCount: state.rawTaxaCount,
+      downsampled: state.downsampled,
+      duplicatesCollapsed: state.duplicatesCollapsed,
       L,
       N,
       variableSites: L - nInvariable,
@@ -1044,17 +1063,27 @@ async function runAnalyze(payload, reqId) {
   const tn93Options = { pairwiseDistances: tn.pairwiseDistances };
   const hasExplicitTree = Boolean(treeText && treeText.trim());
 
-  postProgress(reqId, 'parse', 0, 1, 'Tokenizing codon alignment & computing phylogenetic MDS geometry...');
+  const cappedMaxSpecies = Math.min(768, Math.max(4, Number(maxSpecies) || 256));
+  let rawTaxaCount = 0;
+  try {
+    rawTaxaCount = parseAlignmentSequences(alignmentText).size;
+  } catch {
+    rawTaxaCount = 0;
+  }
+
+  postProgress(reqId, 'parse', 0, 1, `Tokenizing codon alignment (N_max=${cappedMaxSpecies}) & computing phylogenetic MDS geometry...`);
   const loaded = loadAlignmentAndTree(alignmentText, hasExplicitTree ? treeText : null, {
     useTn93: false,
     tn93Options,
-    maxSpecies: Math.min(512, Math.max(4, Number(maxSpecies) || 256)),
+    maxSpecies: cappedMaxSpecies,
     pruneDuplicates: true
   });
 
   const treeObj = loaded.tree || null;
   const actuallyUsedTn93 = Boolean(loaded.notices?.treeFree);
   const tn93Reason = loaded.notices?.treeFree?.reason || null;
+  const downsampled = Boolean(loaded.notices?.pdSubsampled || loaded.notices?.stridePreselected);
+  const duplicatesCollapsed = Number(loaded.notices?.duplicatesCollapsed ?? 0);
   const tn93Release = actuallyUsedTn93
     ? `${tn.release}${tn93Reason === 'no_branch_lengths' ? ' (topology-only tree)' : ''}`
     : null;
@@ -1083,8 +1112,8 @@ async function runAnalyze(payload, reqId) {
   const embedDim = 384;
   const rootRepr = new Float32Array(L * embedDim);
 
-  // Adaptive batch sizing keeps WASM RAM flat
-  const batchSize = Math.max(1, Math.min(24, batchSizeFor(N, 32 * 1024 * 1024)));
+  // Arena-safe batch sizing keeps 32-bit browser WASM RAM bounded even at N=512-768
+  const batchSize = safeBrowserBatchSize(N, 24);
   const totalVar = varIndices.length;
 
   for (let offset = 0; offset < totalVar; offset += batchSize) {
@@ -1155,6 +1184,10 @@ async function runAnalyze(payload, reqId) {
     alignmentName,
     treeName: actuallyUsedTn93 ? null : treeName,
     modelVariant,
+    maxSpecies: cappedMaxSpecies,
+    rawTaxaCount: rawTaxaCount || N,
+    downsampled,
+    duplicatesCollapsed,
     modelSha256: backbone.sha256,
     modelVerified: backbone.verified,
     tn93Used: actuallyUsedTn93,
@@ -1214,7 +1247,7 @@ async function runDmsSites(payload, reqId) {
     const records = await runInsilicoSelectionDms(state.loaded, predict, {
       siteSubset: targetSites0,
       focalTaxon,
-      batchSize: Math.max(19, Math.min(38, batchSizeFor(N, 24 * 1024 * 1024))),
+      batchSize: Math.max(1, Math.min(38, safeBrowserBatchSize(N, 38))),
       progress: (p) => {
         postProgress(reqId, 'dms', p.mutantsDone ?? p.done ?? 0, p.totalMutants ?? p.total ?? 1, `Digital DMS (ESSM): ${p.mutantsDone ?? 0}/${p.totalMutants ?? 0} mutants...`);
       }
@@ -1254,7 +1287,7 @@ async function runCounterfactualSite(payload, reqId) {
   const attrRes = await attributeSelection(state.loaded, predict, {
     targetSites: [site1 - 1],
     baselineLrts: state.lrt,
-    batchSize: Math.max(4, Math.min(24, batchSizeFor(N, 24 * 1024 * 1024)))
+    batchSize: safeBrowserBatchSize(N, 24)
   });
   const rec = attrRes instanceof Map ? attrRes.get(site1 - 1) : (attrRes?.[site1 - 1] ?? attrRes);
   state.cfCache.set(site1, rec);
