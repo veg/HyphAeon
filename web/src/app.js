@@ -1572,7 +1572,13 @@ function wireEvents() {
     });
   });
 
-  // Upload modal (Local drop/paste OR remote URL fetch)
+  // Upload modal (Local drop/paste OR remote URL fetch + CORS recovery helpers)
+  const PUBLIC_CORS_PROXIES = [
+    { name: 'corsproxy.io', build: (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}` },
+    { name: 'allorigins.win', build: (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}` },
+    { name: 'codetabs.com', build: (u) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(u)}` }
+  ];
+
   const setUrlStatus = (text, kind = '') => {
     const el = $('upload-url-status');
     if (!el) return;
@@ -1586,6 +1592,31 @@ function wireEvents() {
     el.className = `url-status ${kind}`.trim();
   };
 
+  const setCorsHelper = (blockedUrls = []) => {
+    const el = $('upload-cors-helper');
+    if (!el) return;
+    if (!blockedUrls.length) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    const primaryUrl = blockedUrls[0];
+    const curlCmd = `curl -fsSL "${primaryUrl}" | pbcopy`;
+    el.classList.remove('hidden');
+    el.innerHTML = `
+      <div><strong>Direct browser fetch was blocked by remote CORS policy.</strong> Choose how to proceed:</div>
+      <div class="cors-helper-actions">
+        <button id="btn-retry-cors-proxy" class="btn btn-sm btn-primary" type="button">
+          Retry via Public CORS Proxy (public URLs only)
+        </button>
+        <button id="btn-copy-curl" class="btn btn-sm" type="button" data-curl="${esc(curlCmd)}">
+          Copy curl → clipboard (private / zero proxy)
+        </button>
+      </div>
+      <div class="cors-curl-code">${esc(curlCmd)}</div>
+    `;
+  };
+
   const normalizeRemoteUrl = (raw) => {
     const trimmed = (raw || '').trim();
     if (!trimmed) return null;
@@ -1593,12 +1624,34 @@ function wireEvents() {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       throw new Error(`Unsupported URL protocol "${parsed.protocol}" (use http:// or https://)`);
     }
-    // Auto-rewrite standard GitHub blob links to raw.githubusercontent.com
+    // 1. GitHub blob -> raw.githubusercontent.com (CORS-enabled)
     if (parsed.hostname === 'github.com') {
       const m = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
-      if (m) {
-        return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}`;
+      if (m) return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}`;
+    }
+    // 2. GitHub Gist -> gist.githubusercontent.com/.../raw (CORS-enabled)
+    if (parsed.hostname === 'gist.github.com') {
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && !parts.includes('raw')) {
+        return `https://gist.githubusercontent.com/${parts[0]}/${parts[1]}/raw`;
       }
+    }
+    // 3. Dropbox share link -> direct raw download host
+    if (parsed.hostname === 'www.dropbox.com' || parsed.hostname === 'dropbox.com') {
+      parsed.hostname = 'dl.dropboxusercontent.com';
+      parsed.searchParams.delete('dl');
+      parsed.searchParams.set('raw', '1');
+      return parsed.href;
+    }
+    // 4. Zenodo record file -> ensure ?download=1 (CORS-enabled)
+    if (parsed.hostname === 'zenodo.org' && /\/records\/\d+\/files\//.test(parsed.pathname)) {
+      if (!parsed.searchParams.has('download')) parsed.searchParams.set('download', '1');
+      return parsed.href;
+    }
+    // 5. Google Drive file view link -> direct download URL
+    if (parsed.hostname === 'drive.google.com') {
+      const m = parsed.pathname.match(/^\/file\/d\/([^/]+)/);
+      if (m) return `https://drive.google.com/uc?export=download&id=${m[1]}`;
     }
     return parsed.href;
   };
@@ -1613,48 +1666,92 @@ function wireEvents() {
     }
   };
 
-  const fetchRemoteUrls = async () => {
+  const fetchTextWithOptionalProxy = async (url, allowProxy) => {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status} (${res.statusText || 'failed'})`);
+      return { text: await res.text(), via: null };
+    } catch (directErr) {
+      const isCorsOrNet = directErr?.name === 'TypeError';
+      if (!isCorsOrNet || !allowProxy) {
+        const err = directErr instanceof Error ? directErr : new Error(String(directErr));
+        err.isCorsOrNet = isCorsOrNet;
+        err.targetUrl = url;
+        throw err;
+      }
+      // Explicit opt-in public CORS proxy fallback
+      let lastErr = directErr;
+      for (const proxy of PUBLIC_CORS_PROXIES) {
+        try {
+          const res = await fetch(proxy.build(url));
+          if (!res.ok) {
+            lastErr = new Error(`${proxy.name} HTTP ${res.status}`);
+            continue;
+          }
+          const text = await res.text();
+          if (text.trim()) return { text, via: proxy.name };
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      const err = new Error(`All public CORS proxies failed (${lastErr?.message || 'network error'})`);
+      err.isCorsOrNet = true;
+      err.targetUrl = url;
+      throw err;
+    }
+  };
+
+  const fetchRemoteUrls = async ({ forceProxy = false } = {}) => {
     const rawFastaUrl = $('upload-fasta-url')?.value.trim() || '';
     const rawTreeUrl = $('upload-tree-url')?.value.trim() || '';
     if (!rawFastaUrl && !rawTreeUrl) {
+      setCorsHelper([]);
       setUrlStatus('Enter an Alignment URL (and optional Tree URL) to fetch.', 'err');
       return false;
     }
+    const allowProxy = forceProxy || Boolean($('upload-use-proxy')?.checked);
     const btn = $('btn-fetch-urls');
     if (btn) btn.disabled = true;
-    setUrlStatus('Fetching remote file(s)...');
+    setCorsHelper([]);
+    setUrlStatus(allowProxy ? 'Fetching remote file(s) (with public CORS proxy fallback enabled)...' : 'Fetching remote file(s) directly...');
     try {
       const parts = [];
+      const proxiesUsed = new Set();
       if (rawFastaUrl) {
         const url = normalizeRemoteUrl(rawFastaUrl);
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`Alignment HTTP ${res.status} (${res.statusText || 'failed'})`);
-        const text = await res.text();
+        const { text, via } = await fetchTextWithOptionalProxy(url, allowProxy);
         if (!text.trim()) throw new Error('Fetched alignment file is empty');
         $('upload-fasta').value = text;
         const name = basenameFromUrl(url, 'remote.fasta');
         app.cachedAlignmentName = name;
         parts.push(`${name} (${(text.length / 1024).toFixed(1)} KB)`);
+        if (via) proxiesUsed.add(via);
       }
       if (rawTreeUrl) {
         const url = normalizeRemoteUrl(rawTreeUrl);
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`Tree HTTP ${res.status} (${res.statusText || 'failed'})`);
-        const text = await res.text();
+        const { text, via } = await fetchTextWithOptionalProxy(url, allowProxy);
         $('upload-tree').value = text;
         const name = basenameFromUrl(url, 'remote.nwk');
         app.cachedTreeName = name;
         parts.push(`${name} (${(text.length / 1024).toFixed(1)} KB)`);
+        if (via) proxiesUsed.add(via);
       }
-      setUrlStatus(`✓ Fetched ${parts.join(' + ')}`, 'ok');
-      showToast(`Fetched ${parts.join(' + ')}`);
+      const viaNote = proxiesUsed.size > 0 ? ` via ${Array.from(proxiesUsed).join(', ')}` : '';
+      setUrlStatus(`✓ Fetched ${parts.join(' + ')}${viaNote}`, 'ok');
+      showToast(`Fetched ${parts.join(' + ')}${viaNote}`);
       return true;
     } catch (err) {
-      const msg = err?.name === 'TypeError'
-        ? `Fetch blocked (CORS or network error). Ensure the server allows cross-origin reads, or use a GitHub raw / Zenodo URL.`
-        : `Fetch failed: ${err?.message || String(err)}`;
-      setUrlStatus(msg, 'err');
-      showToast(msg);
+      if (err?.isCorsOrNet) {
+        const blocked = [];
+        try { if (rawFastaUrl) blocked.push(normalizeRemoteUrl(rawFastaUrl)); } catch {}
+        try { if (rawTreeUrl) blocked.push(normalizeRemoteUrl(rawTreeUrl)); } catch {}
+        setUrlStatus(`Blocked by remote CORS policy: ${err?.message || 'TypeError: Failed to fetch'}`, 'err');
+        setCorsHelper(blocked.length ? blocked : [rawFastaUrl || rawTreeUrl]);
+      } else {
+        setCorsHelper([]);
+        setUrlStatus(`Fetch failed: ${err?.message || String(err)}`, 'err');
+      }
+      showToast('Remote URL fetch blocked or failed — see options in dialog');
       return false;
     } finally {
       if (btn) btn.disabled = false;
@@ -1663,6 +1760,7 @@ function wireEvents() {
 
   const openUpload = () => {
     setUrlStatus('');
+    setCorsHelper([]);
     $('upload-modal').classList.remove('hidden');
   };
   const closeUpload = () => $('upload-modal').classList.add('hidden');
@@ -1670,6 +1768,22 @@ function wireEvents() {
   $('btn-close-upload').addEventListener('click', closeUpload);
   $('btn-cancel-upload').addEventListener('click', closeUpload);
   $('btn-fetch-urls')?.addEventListener('click', () => { fetchRemoteUrls(); });
+  $('upload-cors-helper')?.addEventListener('click', (ev) => {
+    if (ev.target.closest('#btn-retry-cors-proxy')) {
+      const cb = $('upload-use-proxy');
+      if (cb) cb.checked = true;
+      fetchRemoteUrls({ forceProxy: true });
+      return;
+    }
+    const copyBtn = ev.target.closest('#btn-copy-curl');
+    if (copyBtn) {
+      const cmd = copyBtn.dataset.curl || '';
+      navigator.clipboard?.writeText(cmd).then(
+        () => showToast('Copied curl command to clipboard'),
+        () => showToast(cmd)
+      );
+    }
+  });
   for (const id of ['upload-fasta-url', 'upload-tree-url']) {
     $(id)?.addEventListener('keydown', (ev) => {
       if (ev.key === 'Enter') {

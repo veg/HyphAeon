@@ -71,7 +71,12 @@ def main():
             context = browser.new_context(viewport={"width": 1440, "height": 900})
             page = context.new_page()
 
-            page.on("console", lambda msg: errors.append(f"CONSOLE {msg.type}: {msg.text}") if msg.type == "error" else None)
+            page.on(
+                "console",
+                lambda msg: errors.append(f"CONSOLE {msg.type}: {msg.text}")
+                if msg.type == "error" and "ERR_FAILED" not in msg.text
+                else None,
+            )
             page.on("pageerror", lambda err: errors.append(f"PAGEERROR: {err}"))
 
             # 1. Load Guided mode (?mode=guided)
@@ -274,11 +279,26 @@ def main():
             print("    Tree-Free TN93 Telemetry:", tn_tel)
             assert "tn93" in tn_tel.lower(), f"Expected veg/tn93 WASM in telemetry, got: {tn_tel}"
 
-            # 8b. Remote URL fetch in pop-up dialog (Alignment URL + Tree URL -> Fetch -> Run!)
-            print("[8b] Testing remote URL fetch inside + Load Data dialog...")
+            # 8b. Remote URL fetch in pop-up dialog (CORS failure recovery helper + real fetch -> Run!)
+            print("[8b] Testing remote URL fetch & CORS recovery helper inside + Load Data dialog...")
             page.locator("#btn-upload").click()
             page.locator("#upload-fasta").fill("")
             page.locator("#upload-tree").fill("")
+            # Simulate a CORS-blocked URL (aborted via Playwright route) -> verifies both Proxy Retry & curl helper appear
+            blocked_url = "https://cors-blocked.example.invalid/test.fasta"
+            page.route(blocked_url, lambda route: route.abort("failed"))
+            page.locator("#upload-fasta-url").fill(blocked_url)
+            page.locator("#upload-tree-url").fill("")
+            page.locator("#btn-fetch-urls").click()
+            page.wait_for_selector("#btn-retry-cors-proxy", timeout=10000)
+            page.wait_for_selector("#btn-copy-curl", timeout=10000)
+            cors_text = page.locator("#upload-cors-helper").inner_text()
+            print("    CORS Helper Rendered:", cors_text.replace("\n", " | "))
+            assert "curl -fsSL" in cors_text and blocked_url in cors_text
+            page.screenshot(path=str(SHOT_DIR / "09_upload_cors_helper.png"), full_page=False)
+            page.unroute(blocked_url)
+
+            # Now test successful fetch of Alignment URL + Tree URL -> Run ONNX
             page.locator("#upload-fasta-url").fill(f"http://127.0.0.1:{port}/examples/Smc6.fasta")
             page.locator("#upload-tree-url").fill(f"http://127.0.0.1:{port}/examples/Smc6.nwk")
             page.locator("#btn-fetch-urls").click()

@@ -285,7 +285,7 @@
 
         <div class="url-fetch-box">
           <div class="url-fetch-head">
-            <span>Fetch from Remote URL (CORS-enabled · GitHub links auto-resolved to raw)</span>
+            <span>Fetch from Remote URL (GitHub · Gist · Zenodo · Dropbox links auto-resolved)</span>
           </div>
           <div class="field-row">
             <label for="upload-fasta-url">Alignment URL (FASTA / NEXUS / PHYLIP)</label>
@@ -298,7 +298,12 @@
             </div>
             <button id="btn-fetch-urls" class="btn" type="button" style="align-self: flex-end; height: 31px;">Fetch URL</button>
           </div>
+          <label class="url-proxy-opt">
+            <input id="upload-use-proxy" type="checkbox" />
+            <span>Allow third-party CORS proxy fallback if direct fetch is blocked <em>(public URLs only)</em></span>
+          </label>
           <div id="upload-url-status" class="url-status hidden" role="status" aria-live="polite"></div>
+          <div id="upload-cors-helper" class="cors-helper hidden"></div>
         </div>
 
         <div class="field-row">
