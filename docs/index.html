@@ -271,7 +271,7 @@
   <div id="upload-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="upload-modal-title">
     <div class="modal">
       <div class="modal-header">
-        <h3 id="upload-modal-title">Load Local Alignment &amp; Optional Tree (Zero Server Upload)</h3>
+        <h3 id="upload-modal-title">Load Alignment &amp; Optional Tree (Local File or Remote URL)</h3>
         <button class="btn btn-sm" id="btn-close-upload" type="button">✕</button>
       </div>
       <div class="modal-body">
@@ -281,6 +281,24 @@
             Or click to browse. Files stay 100% inside your browser's Web Worker memory. Without a tree, compiled veg/tn93 WASM computes pairwise distances automatically.
           </div>
           <input id="file-input" type="file" multiple accept=".fasta,.fa,.fna,.aln,.nwk,.tree,.tre,.csv,.tsv,.txt,.json" class="hidden" />
+        </div>
+
+        <div class="url-fetch-box">
+          <div class="url-fetch-head">
+            <span>Fetch from Remote URL (CORS-enabled · GitHub links auto-resolved to raw)</span>
+          </div>
+          <div class="field-row">
+            <label for="upload-fasta-url">Alignment URL (FASTA / NEXUS / PHYLIP)</label>
+            <input id="upload-fasta-url" type="url" placeholder="https://raw.githubusercontent.com/veg/HyphAeon/main/examples/Smc6.fasta" />
+          </div>
+          <div class="url-fetch-row">
+            <div class="field-row" style="flex: 1;">
+              <label for="upload-tree-url">Optional Tree URL (Newick)</label>
+              <input id="upload-tree-url" type="url" placeholder="https://.../tree.nwk (optional)" />
+            </div>
+            <button id="btn-fetch-urls" class="btn" type="button" style="align-self: flex-end; height: 31px;">Fetch URL</button>
+          </div>
+          <div id="upload-url-status" class="url-status hidden" role="status" aria-live="polite"></div>
         </div>
 
         <div class="field-row">
@@ -303,7 +321,7 @@
 
         <div class="field-row">
           <label for="upload-fasta">Codon Alignment FASTA</label>
-          <textarea id="upload-fasta" rows="5" placeholder=">TaxonA_2021-03-14&#10;ATGCGATCG..."></textarea>
+          <textarea id="upload-fasta" rows="3" placeholder=">TaxonA_2021-03-14&#10;ATGCGATCG..."></textarea>
         </div>
 
         <div class="field-row">
@@ -315,11 +333,10 @@
           <label for="upload-fg">Optional PhyloWAS Foreground Taxa (comma-separated names/wildcards or preset)</label>
           <input id="upload-fg" type="text" placeholder="e.g. turTru,balMus,orcOrc or leave blank" />
         </div>
-
-        <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;">
-          <button id="btn-cancel-upload" class="btn" type="button">Cancel</button>
-          <button id="btn-run-upload" class="btn btn-primary" type="button">Run Local ONNX Inference</button>
-        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-cancel-upload" class="btn" type="button">Cancel</button>
+        <button id="btn-run-upload" class="btn btn-primary" type="button">Run Local ONNX Inference</button>
       </div>
     </div>
   </div>

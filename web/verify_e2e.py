@@ -264,6 +264,8 @@ def main():
             print("[8] Testing tree-free FASTA upload (veg/tn93 compiled WASM)...")
             bat_fasta = (DOCS_DIR / "examples" / "bat_oas1.fasta").read_text()
             page.locator("#btn-upload").click()
+            page.locator("#upload-fasta-url").fill("")
+            page.locator("#upload-tree-url").fill("")
             page.locator("#upload-fasta").fill(bat_fasta)
             page.locator("#upload-tree").fill("")
             page.locator("#btn-run-upload").click()
@@ -271,6 +273,27 @@ def main():
             tn_tel = page.locator("#telemetry-readout").inner_text()
             print("    Tree-Free TN93 Telemetry:", tn_tel)
             assert "tn93" in tn_tel.lower(), f"Expected veg/tn93 WASM in telemetry, got: {tn_tel}"
+
+            # 8b. Remote URL fetch in pop-up dialog (Alignment URL + Tree URL -> Fetch -> Run!)
+            print("[8b] Testing remote URL fetch inside + Load Data dialog...")
+            page.locator("#btn-upload").click()
+            page.locator("#upload-fasta").fill("")
+            page.locator("#upload-tree").fill("")
+            page.locator("#upload-fasta-url").fill(f"http://127.0.0.1:{port}/examples/Smc6.fasta")
+            page.locator("#upload-tree-url").fill(f"http://127.0.0.1:{port}/examples/Smc6.nwk")
+            page.locator("#btn-fetch-urls").click()
+            page.wait_for_function(
+                "() => (document.getElementById('upload-url-status')?.textContent || '').includes('Fetched Smc6.fasta')",
+                timeout=15000,
+            )
+            url_status = page.locator("#upload-url-status").inner_text()
+            print("    Remote URL Fetch Status:", url_status)
+            page.screenshot(path=str(SHOT_DIR / "08_upload_remote_url_modal.png"), full_page=False)
+            page.locator("#btn-run-upload").click()
+            wait_for_inference_done(page, timeout_ms=90000)
+            rem_tel = page.locator("#telemetry-readout").inner_text()
+            print("    Remote URL Inference Telemetry:", rem_tel)
+            assert "1097 codons" in rem_tel, f"Expected Smc6 1097 codons from remote URL fetch, got: {rem_tel}"
 
             # 9. Direct URL ?mode=pro load check
             print("[9] Direct ?mode=pro load check...")

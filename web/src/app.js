@@ -1572,12 +1572,112 @@ function wireEvents() {
     });
   });
 
-  // Upload modal
-  const openUpload = () => $('upload-modal').classList.remove('hidden');
+  // Upload modal (Local drop/paste OR remote URL fetch)
+  const setUrlStatus = (text, kind = '') => {
+    const el = $('upload-url-status');
+    if (!el) return;
+    if (!text) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      el.className = 'url-status hidden';
+      return;
+    }
+    el.textContent = text;
+    el.className = `url-status ${kind}`.trim();
+  };
+
+  const normalizeRemoteUrl = (raw) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return null;
+    const parsed = new URL(trimmed, window.location.href);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`Unsupported URL protocol "${parsed.protocol}" (use http:// or https://)`);
+    }
+    // Auto-rewrite standard GitHub blob links to raw.githubusercontent.com
+    if (parsed.hostname === 'github.com') {
+      const m = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
+      if (m) {
+        return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}`;
+      }
+    }
+    return parsed.href;
+  };
+
+  const basenameFromUrl = (urlStr, fallback) => {
+    try {
+      const u = new URL(urlStr);
+      const seg = u.pathname.split('/').filter(Boolean).pop();
+      return seg ? decodeURIComponent(seg) : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const fetchRemoteUrls = async () => {
+    const rawFastaUrl = $('upload-fasta-url')?.value.trim() || '';
+    const rawTreeUrl = $('upload-tree-url')?.value.trim() || '';
+    if (!rawFastaUrl && !rawTreeUrl) {
+      setUrlStatus('Enter an Alignment URL (and optional Tree URL) to fetch.', 'err');
+      return false;
+    }
+    const btn = $('btn-fetch-urls');
+    if (btn) btn.disabled = true;
+    setUrlStatus('Fetching remote file(s)...');
+    try {
+      const parts = [];
+      if (rawFastaUrl) {
+        const url = normalizeRemoteUrl(rawFastaUrl);
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`Alignment HTTP ${res.status} (${res.statusText || 'failed'})`);
+        const text = await res.text();
+        if (!text.trim()) throw new Error('Fetched alignment file is empty');
+        $('upload-fasta').value = text;
+        const name = basenameFromUrl(url, 'remote.fasta');
+        app.cachedAlignmentName = name;
+        parts.push(`${name} (${(text.length / 1024).toFixed(1)} KB)`);
+      }
+      if (rawTreeUrl) {
+        const url = normalizeRemoteUrl(rawTreeUrl);
+        const res = await fetch(url);
+        if (!res.ok) throw new Error(`Tree HTTP ${res.status} (${res.statusText || 'failed'})`);
+        const text = await res.text();
+        $('upload-tree').value = text;
+        const name = basenameFromUrl(url, 'remote.nwk');
+        app.cachedTreeName = name;
+        parts.push(`${name} (${(text.length / 1024).toFixed(1)} KB)`);
+      }
+      setUrlStatus(`✓ Fetched ${parts.join(' + ')}`, 'ok');
+      showToast(`Fetched ${parts.join(' + ')}`);
+      return true;
+    } catch (err) {
+      const msg = err?.name === 'TypeError'
+        ? `Fetch blocked (CORS or network error). Ensure the server allows cross-origin reads, or use a GitHub raw / Zenodo URL.`
+        : `Fetch failed: ${err?.message || String(err)}`;
+      setUrlStatus(msg, 'err');
+      showToast(msg);
+      return false;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  const openUpload = () => {
+    setUrlStatus('');
+    $('upload-modal').classList.remove('hidden');
+  };
   const closeUpload = () => $('upload-modal').classList.add('hidden');
   $('btn-upload').addEventListener('click', openUpload);
   $('btn-close-upload').addEventListener('click', closeUpload);
   $('btn-cancel-upload').addEventListener('click', closeUpload);
+  $('btn-fetch-urls')?.addEventListener('click', () => { fetchRemoteUrls(); });
+  for (const id of ['upload-fasta-url', 'upload-tree-url']) {
+    $(id)?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        fetchRemoteUrls();
+      }
+    });
+  }
 
   const dz = $('dropzone');
   const fi = $('file-input');
@@ -1594,9 +1694,16 @@ function wireEvents() {
   });
   fi.addEventListener('change', () => handleDroppedFiles(fi.files));
 
-  $('btn-run-upload').addEventListener('click', () => {
-    const fasta = $('upload-fasta').value.trim();
-    if (!fasta) return showToast('Please paste or drop a codon FASTA alignment');
+  $('btn-run-upload').addEventListener('click', async () => {
+    let fasta = $('upload-fasta').value.trim();
+    const hasFastaUrl = Boolean($('upload-fasta-url')?.value.trim());
+    const hasTreeUrl = Boolean($('upload-tree-url')?.value.trim());
+    if ((!fasta && hasFastaUrl) || (hasTreeUrl && !$('upload-tree').value.trim())) {
+      const ok = await fetchRemoteUrls();
+      if (!ok) return;
+      fasta = $('upload-fasta').value.trim();
+    }
+    if (!fasta) return showToast('Please paste, drop, or fetch a codon FASTA alignment URL');
     const tree = $('upload-tree').value.trim() || null;
     const fg = $('upload-fg').value.trim();
     const modelVariant = $('upload-model').value;
