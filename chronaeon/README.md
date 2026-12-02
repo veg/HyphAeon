@@ -8,6 +8,13 @@ ChronAeon operates along the **TAXON / LINEAGE** axis of the HyphAeon foundation
 
 Public health agencies (CDC, WHO, UKHSA), outbreak epidemiologists, hospital infection control teams.
 
+## System Requirements
+
+- **Operating Systems:** OS-independent Python package (macOS, Linux, Windows).
+- **Software Dependencies:** Python `>= 3.8`, `torch >= 2.0`, `hyphaeon-core >= 0.4.0`, `biopython >= 1.80`, `numpy >= 1.22.0`, `scipy >= 1.9.0`, `pandas >= 1.5.0`, `scikit-learn >= 1.0`, `networkx >= 3.0`, `matplotlib >= 3.5` (optional dev: `pytest >= 7.0`).
+- **Tested Versions:** Tested on macOS 26.3.2 (`arm64`) and Linux (`x86_64`) with Python `3.9.13`, `torch 2.8.0`, `numpy 1.26.4`, `scipy 1.11.4`, `pandas 2.3.3`, `scikit-learn 1.2.2`, `biopython 1.80`, `networkx 3.0`, and `matplotlib 3.9.4`.
+- **Non-Standard Hardware:** None required. All analytical TN93 clock, PGLS, spline, AutoClock, and streaming analyses run on a standard desktop or laptop CPU. An optional NVIDIA CUDA or Apple Silicon (MPS) GPU accelerates HyphAeon neural attention covariance extraction when enabled.
+
 ## Installation
 
 ChronAeon requires Python ≥ 3.8 and PyTorch ≥ 2.0. At runtime it auto-selects
@@ -17,6 +24,8 @@ is needed regardless of which install path you choose.
 ```bash
 pip install chronaeon
 ```
+
+**Typical install time on a normal desktop computer:** ~30–60 seconds via `pip` (~1–2 minutes in a fresh virtual environment including the PyTorch wheel download).
 
 | Method | Command | Torch | GPU? |
 | :--- | :--- | :--- | :--- |
@@ -94,6 +103,7 @@ Method / Estimator                   Estimated t_MRCA     95% Confidence Interva
 * **Accurate Ancestor Dating**: Recovers $t_{\text{MRCA}} = 1930.8$ (OLS) and $1927.6$ (Attention PGLS), closely reproducing Korber et al.'s supercomputer maximum-likelihood estimate of **1931.4 [1914.5, 1944.0]** and Thorne's MCMC relaxed clock (**1922–1929 [1889–1952]**) in seconds.
 * **Resolving Pseudoreplication**: Cross-taxa attention covariance $\boldsymbol{\Sigma} = \mathbf{A}_{\text{fused}} + \lambda\mathbf{I}$ whitens shared phylogenetic history, preventing false statistical precision without requiring tree inference.
 * **Historical Validation**: Accurately isolates the 1959 Léopoldville archival isolate `Z59ZR.ZHU` as a temporal outlier relative to the contemporary 1983–1997 cohort.
+* **Expected Demo Run Time (normal desktop computer):** ~3.3 seconds for analytical TN93 OLS + Restricted Spline (`--method ols`) on the shipped 143-taxon Korber HIV-1 alignment; ~5–15 seconds for `--method all` including neural attention covariance extraction (after initial model weight download).
 * **Comprehensive Guide**: See [`DATING_GUIDE.md`](DATING_GUIDE.md) for full mathematical formulation, intra-host clinical applications (e.g. CD4+ T cell latent reservoir integration timing in CAP286), and CLI documentation.
 
 ---
@@ -212,8 +222,14 @@ beast -overwrite beast_warmstart.xml
 
 ---
 
-## Documentation
+## Documentation & Manuscript Reproduction
 
 - [Dating Guide](DATING_GUIDE.md)
 - [AutoClock Guide](AUTOCLOCK_GUIDE.md)
 - [MRCA Dating Report](MRCA_DATING_REPORT.md)
+- **Interactive Rust/WebAssembly Workbench & 42-Study Benchmark Portal:** [https://veg.github.io/chronaeon/](https://veg.github.io/chronaeon/) ([`veg/chronaeon`](https://github.com/veg/chronaeon))
+- **Complete Manuscript Replication Archive (Zenodo v2.0.0):** [https://doi.org/10.5281/zenodo.23560893](https://doi.org/10.5281/zenodo.23560893) — includes all 42 empirical BEAST benchmark datasets, simulation outputs, exact BV-BRC/NCBI sequence ID manifests, and `./reproduce_all.sh --with-manuscript` to deterministically verify all 53 quantitative claims and regenerate all 7 main and 4 supplementary figures.
+
+## License
+
+ChronAeon is released under the **MIT License** ([`LICENSE`](LICENSE)).
